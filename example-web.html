@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8"><title>systemd-wasm library example</title>
+<script src="coi-serviceworker.js"></script>
+<script>/* the service worker can activate without controlling the first load: reload once */
+if (!crossOriginIsolated && navigator.serviceWorker && !sessionStorage.getItem('coiFallbackReload'))
+  navigator.serviceWorker.ready.then(() => setTimeout(() => { sessionStorage.setItem('coiFallbackReload', '1'); location.reload(); }, 1500));
+</script>
+<script type="importmap">{"imports":{"@lowland/bytes":"./runtime/bytes/index.js","@lowland/kernel":"./runtime/dist/index.js","@lowland/kernel/plugin":"./runtime/dist/plugin.js"}}</script>
+<pre id="out">booting…</pre>
+<script type="module">
+import { boot } from './lowland.js';
+const out = document.getElementById('out');
+try {
+  if (!crossOriginIsolated) throw new Error('page is not cross-origin isolated yet (reload once)');
+  const vm = await boot({ cpus: 2 });
+  const r = await vm.exec('uname -sr; systemctl is-system-running --wait; echo ' + 'x'.repeat(6000) + ' | wc -c');
+  out.textContent = `exit ${r.code}\n${r.output}`;
+  await vm.close();
+} catch (e) { out.textContent = 'error: ' + e.message; }
+</script>

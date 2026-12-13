@@ -1,0 +1,33 @@
+<!doctype html>
+<meta charset="utf-8"><title>systemd-wasm file transfer example</title>
+<script src="coi-serviceworker.js"></script>
+<script>/* the service worker can activate without controlling the first load: reload once */
+if (!crossOriginIsolated && navigator.serviceWorker && !sessionStorage.getItem('coiFallbackReload'))
+  navigator.serviceWorker.ready.then(() => setTimeout(() => { sessionStorage.setItem('coiFallbackReload', '1'); location.reload(); }, 1500));
+</script>
+<script type="importmap">{"imports":{"@lowland/bytes":"./runtime/bytes/index.js","@lowland/kernel":"./runtime/dist/index.js","@lowland/kernel/plugin":"./runtime/dist/plugin.js"}}</script>
+<p><input type="file" id="up" multiple disabled> <button id="dl" disabled>Download results</button></p>
+<pre id="out">booting…</pre>
+<script type="module">
+import { boot } from './lowland.js';
+import { memoryShare } from './share.js';
+const out = document.getElementById('out'), up = document.getElementById('up'), dl = document.getElementById('dl');
+const share = memoryShare();
+const vm = await boot({ cpus: 2, share });
+await vm.exec('mkdir -p /mnt/host && mount -t virtiofs host /mnt/host && mkdir /mnt/host/out');
+up.disabled = false; out.textContent = 'ready: choose a file';
+
+up.onchange = async () => {                      // browser -> guest
+  for (const f of up.files) share.writeFile('in/' + f.name, new Uint8Array(await f.arrayBuffer()));
+  const r = await vm.exec('cd /mnt/host/in && sha256sum * | tee ../out/SHA256SUMS');
+  out.textContent = r.output; dl.disabled = false;
+};
+dl.onclick = () => {                             // guest -> browser
+  for (const name of share.list('out')) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([share.readFile('out/' + name)]));
+    a.download = name; a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  }
+};
+</script>

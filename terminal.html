@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="en">
+<head>
+<script src="coi-serviceworker.js"></script>
+<script>/* coi fallback: the service worker can become active without controlling this first load (race in coi-serviceworker); reload once, guarded */
+if (!window.crossOriginIsolated && window.isSecureContext && navigator.serviceWorker) {
+  navigator.serviceWorker.ready.then(() => {
+    if (!window.crossOriginIsolated && !sessionStorage.getItem("coiFallbackReload")) {
+      try { sessionStorage.setItem("coiFallbackReload", "1"); } catch (e) {}
+      location.reload();
+    }
+  }).catch(() => {});
+}</script>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content">
+<title>systemd-wasm terminal</title>
+<link rel="stylesheet" href="vendor/xterm/xterm.css">
+<style>
+  :root{--bg:#0b0f14;--panel:#121820;--line:#243040;--fg:#d6dde6;--dim:#7d8a99;--acc:#4da3ff;--ok:#3fb950;--bad:#f85149;--warn:#d29922;color-scheme:dark}
+  *{box-sizing:border-box}
+  html,body{margin:0;height:100%;background:var(--bg);color:var(--fg);font:14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif;touch-action:manipulation;overscroll-behavior:none}
+  #app{display:flex;flex-direction:column;height:var(--vh,100dvh);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  header{display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header b{font-size:14px;white-space:nowrap}
+  .sp{flex:1}
+  button{font:inherit;color:var(--fg);background:#1a2330;border:1px solid var(--line);border-radius:6px;padding:6px 11px;min-height:34px;cursor:pointer}
+  button:active{background:#243246}
+  button.on{background:var(--acc);color:#04101f;border-color:var(--acc)}
+  .badge{font-size:12px;padding:2px 8px;border-radius:99px;border:1px solid var(--line);color:var(--dim);white-space:nowrap}
+  .badge.ok{color:var(--ok);border-color:var(--ok)} .badge.bad{color:var(--bad);border-color:var(--bad)} .badge.warn{color:var(--warn);border-color:var(--warn)}
+  nav{display:flex;gap:2px;overflow-x:auto;background:var(--panel);border-bottom:1px solid var(--line);padding:0 6px;scrollbar-width:none}
+  nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:9px 12px;white-space:nowrap;color:var(--dim)}
+  nav button.on{color:var(--fg);border-bottom-color:var(--acc);background:none}
+  #menu{background:var(--panel);border-bottom:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:6px}
+  #menu[hidden]{display:none}
+  main{position:relative;flex:1;min-height:0;background:#000}
+  .pane{position:absolute;inset:0;visibility:hidden;padding:4px 6px}
+  .pane.on{visibility:visible}
+  #netlog{overflow:auto;margin:0;white-space:pre-wrap;word-break:break-all;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;color:#b8c4d0;background:#0b0f14}
+  .xterm .xterm-viewport{background:#000!important}
+  #keys{display:none;gap:5px;overflow-x:auto;padding:6px;background:var(--panel);border-top:1px solid var(--line);scrollbar-width:none}
+  #keys.show{display:flex}
+  #keys button{flex:none;min-width:42px;padding:6px 10px}
+  #copyview{position:fixed;inset:0;z-index:50;display:flex;flex-direction:column;background:var(--bg);padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
+  #copyview[hidden]{display:none}
+  #copyview .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:8px;background:var(--panel);border-bottom:1px solid var(--line)}
+  #copyview .hint{color:var(--dim);font-size:12px;flex-basis:100%}
+  #copytext{flex:1;width:100%;resize:none;border:0;outline:0;background:#000;color:#d6dde6;padding:8px;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;user-select:text;-webkit-user-select:text;white-space:pre-wrap;overflow-wrap:anywhere;overflow:auto}
+  #toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);background:#1f6feb;color:#fff;padding:8px 14px;border-radius:8px;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none}
+  #toast.on{opacity:1}
+  @media (pointer:coarse){#keys{display:flex}}
+  @media (pointer:coarse) and (max-width:700px){#btn-copy,#btn-keys{display:none}}   /* touch: the bottom keys bar has Copy and is always shown */
+  @media (max-width:520px){header{gap:5px;padding:5px 6px}header b{display:none}header button{padding:6px 8px}.badge{font-size:11px;padding:2px 6px}}
+  .dots{display:inline-flex;gap:4px;align-items:center}
+  .dot{display:inline-flex;align-items:center;height:16px;border:1px solid currentColor;border-radius:9px;padding:0 3px;font-size:11px;line-height:14px;overflow:hidden;white-space:nowrap;cursor:default;transition:padding .12s,gap .12s}
+  .dot i{width:8px;height:8px;border-radius:50%;background:currentColor;flex:none}
+  .dot span{max-width:0;opacity:0;overflow:hidden;transition:max-width .15s,opacity .15s}
+  .dot:hover,.dot.open{padding:0 7px 0 5px;gap:5px} .dot:hover span,.dot.open span{max-width:240px;opacity:1}
+  .dot.ok{color:var(--ok)} .dot.bad{color:var(--bad)} .dot.warn{color:var(--warn)}
+  #badge{cursor:pointer}
+  #stat{position:fixed;left:8px;z-index:55;max-width:min(560px,calc(100vw - 16px));max-height:70vh;overflow:auto;background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:0;font:12px/1.5 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;color:#c8d3de;box-shadow:0 8px 30px rgba(0,0,0,.5)}
+  #stat[hidden]{display:none}
+  #diag{position:fixed;left:0;right:0;bottom:0;height:min(55vh,560px);z-index:60;background:rgba(6,9,13,.97);border-top:1px solid var(--line);display:flex;flex-direction:column;padding:0 8px env(safe-area-inset-bottom)}
+  #diag.full{top:0;height:auto;padding-top:env(safe-area-inset-top)}
+  #diag[hidden]{display:none} #diag .bar{display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:6px 0}
+  #diag .bar button.on{background:var(--acc);color:#fff}
+  #dg-note{color:var(--warn);padding:0 2px 6px;font-size:13px}
+  #dg-pre{flex:1;overflow:auto;margin:0;font:12px/1.4 ui-monospace,Menlo,Consolas,monospace;white-space:pre-wrap;word-break:break-all;color:#b8c4d0}
+</style>
+</head>
+<body>
+<div id="app">
+  <header>
+    <b>systemd-wasm</b><span id="badge" class="badge warn">starting</span><span id="badge2" class="badge">Tor: …</span><span id="dots" class="dots"></span>
+    <span class="sp"></span>
+    <button id="btn-copy" title="Select and copy terminal text">Copy</button>
+    <button id="btn-tests" title="Run quick tests">Tests</button>
+    <button id="btn-keys" title="Extra keys">Keys</button>
+    <button id="btn-tor" title="Close the Tor client and start a new one (guest connections in flight will fail)">Tor ↻</button>
+    <button id="btn-debug" title="Boot progress, kernel messages, file checks">Debug</button>
+    <button id="btn-reboot" title="Reload and boot again">Reboot</button>
+  </header>
+  <div id="menu" hidden></div>
+  <nav id="tabs"></nav>
+  <main id="panes"></main>
+  <div id="keys"></div>
+</div>
+<div id="copyview" hidden>
+  <div class="bar">
+    <button id="cp-all" class="on">Copy all</button><button id="cp-last">Last 100 lines</button><button id="cp-sel">Copy selection</button><button id="cp-close">Close</button>
+    <span class="hint">Long-press the text to select it with the normal Android handles, then tap “Copy selection” (or use a button).</span>
+  </div>
+  <textarea id="copytext" readonly spellcheck="false" autocomplete="off" autocapitalize="off"></textarea>
+</div>
+<div id="toast"></div>
+
+<script>
+/* Debug UI. A classic script on purpose: it still runs when the module script below cannot start (one missing or mis-typed .js file is
+   enough to leave the page on "starting" with an empty terminal). The module reports into window.__dbg. */
+(function () {
+  var RES = [["vendor/xterm/xterm.css","css",0],["coi-serviceworker.js","js",0],["dual-net.js","js",0],["runtime/bytes/index.js","js",0],["runtime/dist/devicetree.js","js",0],["runtime/dist/endpoint.js","js",0],["runtime/dist/index.js","js",0],["runtime/dist/platform.js","js",0],["runtime/dist/plugin-internal.js","js",0],["runtime/dist/plugin.js","js",0],["runtime/dist/util.js","js",0],["runtime/dist/virtio/block.js","js",0],["runtime/dist/virtio/bus.js","js",0],["runtime/dist/virtio/console.js","js",0],["runtime/dist/virtio/device.js","js",0],["runtime/dist/virtio/entropy.js","js",0],["runtime/dist/virtio/fs.js","js",0],["runtime/dist/virtio/net.js","js",0],["runtime/dist/virtio/queue.js","js",0],["runtime/dist/virtio/remote.js","js",0],["runtime/dist/virtio/rx.js","js",0],["runtime/dist/virtio/vsock.js","js",0],["runtime/dist/wasm.js","js",0],["runtime/dist/wasm_binary.js","js",0],["runtime/dist/worker.js","js",0],["runtime/guest/abi.js","js",0],["runtime/guest/agent.js","js",0],["runtime/guest/browser.js","js",0],["runtime/guest/client.js","js",0],["runtime/guest/conn.js","js",0],["runtime/guest/file.js","js",0],["runtime/guest/guest-fetch-handler.js","js",0],["runtime/guest/host-fetch-network.js","js",0],["runtime/guest/http.js","js",0],["runtime/guest/index.js","js",0],["runtime/guest/network.js","js",0],["runtime/guest/node.js","js",0],["runtime/guest/platform.js","js",0],["runtime/guest/process.js","js",0],["runtime/guest/syscalls.js","js",0],["vendor/xterm/dist.js","js",0],["webtor-fix/webtor_wasm.js","js",0],["runtime/vmlinux.wasm","wasm",7096932],["webtor-fix/webtor_wasm_bg.wasm","wasm",5217411],["extra-netcfg-adguard.cpio","bin",852],["extra-pyshim.cpio","bin",5120],["initramfs-systemd3.cpio.xz","bin",7190820],["extra-repo.cpio","bin",1252]];
+  var $ = function (id) { return document.getElementById(id); };
+  var t0 = performance.now(), sec = function (t) { return ((t - t0) / 1000).toFixed(1) + 's'; }, mib = function (n) { return (n / 1048576).toFixed(1) + ' MiB'; };
+  var errors = [], results = [], layoutHint = '', note = '', autoOpened = false, panel = null, tab = 'kernel', lastLen = -1, hdr = {coop: undefined, coep: undefined};
+  var D = window.__dbg = {
+    stages: [], files: {}, order: [], kernel: '', kernelFirst: null, kernelLines: 0, workers: {created: 0, terminated: 0, errors: []},
+    stage: function (name) { this.stages.push([performance.now(), name]); },
+    file: function (name, state, loaded, total) {
+      var f = this.files[name]; if (!f) { f = this.files[name] = {state: 'pending', loaded: 0, total: 0}; this.order.push(name); }
+      f.state = state; if (loaded != null) f.loaded = loaded; if (total != null) f.total = total;
+    },
+    kernelWrite: function (s) {
+      if (this.kernelFirst === null) this.kernelFirst = performance.now();
+      this.kernelLines += (s.match(/\n/g) || []).length; this.kernel += s;
+      if (this.kernel.length > 400000) this.kernel = this.kernel.slice(-300000);
+    },
+    crashInfo: function () {
+      var w = this.workers;
+      return 'workers created ' + w.created + ', terminated by the page ' + w.terminated + (w.errors.length ? '; worker error events: ' + w.errors.slice(-3).join(' | ') : '; no worker error event details were captured');
+    }
+  };
+  D.stage('page started');
+  window.addEventListener('error', function (e) { errors.push('error: ' + (e.message || (e.target && (e.target.src || e.target.href)) || '?')); }, true);
+  window.addEventListener('unhandledrejection', function (e) { errors.push('unhandled: ' + (e.reason && (e.reason.message || e.reason))); });
+
+  /* host heartbeat: GET the worker script every 10 s (it is what every new process re-fetches) and probe it again the moment a worker fails */
+  var hbUrl = new URL('runtime/dist/worker.js', location.href).href;
+  D.hb = {rows: [], ok: 0, fail: 0}; D.workerProbes = []; D.pending = [];
+  function probe(url) {
+    var t = performance.now(), ac = new AbortController(), to = setTimeout(function () { ac.abort(); }, 8000);
+    return fetch(url, {cache: 'no-store', signal: ac.signal}).then(function (r) {
+      clearTimeout(to); var ms = Math.round(performance.now() - t), ct = (r.headers.get('content-type') || '').toLowerCase(); ac.abort();
+      var ok = r.status === 200 && /javascript/.test(ct);
+      return {ok: ok, text: 'HTTP ' + r.status + (ok ? '' : ' ' + (ct || 'no content-type')) + ', ' + ms + ' ms'};
+    }).catch(function (e) { clearTimeout(to); return {ok: false, text: (e && e.name || 'error') + ': ' + (e && e.message || e) + ' after ' + Math.round(performance.now() - t) + ' ms'}; });
+  }
+  function recordBeat(r) { var h = D.hb; if (r.ok) h.ok++; else h.fail++; h.rows.push([performance.now(), r.ok, r.text]); if (h.rows.length > 60) h.rows.shift(); return r; }
+  function beat() { return probe(hbUrl).then(recordBeat); }
+  beat(); setInterval(beat, 10000);
+  D.settle = function () {       // called by the page when the machine crashed: wait (max 2.5 s) for the probes that tell whether the host answers right now
+    D.pending.push(beat());
+    return Promise.race([Promise.all(D.pending), new Promise(function (r) { setTimeout(r, 2500); })]);
+  };
+  D.crashInfo = function () {
+    var w = D.workers, h = D.hb, last = h.rows.slice(-6).map(function (r) { return r[1] ? 'ok' : 'FAIL'; }).join(' ');
+    return 'workers created ' + w.created + ', terminated by the page ' + w.terminated + (w.errors.length ? '; worker error events: ' + w.errors.slice(-3).join(' | ') : '; no worker error event details were captured') +
+      '; host heartbeat (GET runtime/dist/worker.js every 10 s): ' + h.ok + ' ok, ' + h.fail + ' failed, last: ' + (last || 'none yet') +
+      (h.rows.length ? ', newest: ' + h.rows[h.rows.length - 1][2] : '') + (D.workerProbes.length ? '; worker script probes after errors: ' + D.workerProbes.slice(-3).join(' | ') : '') +
+      '; service worker controls the page: ' + !!(navigator.serviceWorker && navigator.serviceWorker.controller) + '; online: ' + navigator.onLine;
+  };
+
+  /* every Worker the runtime starts is counted, and error events keep their details (the runtime reduces them to "worker failed") */
+  if (window.Worker) {
+    var W = window.Worker;
+    window.Worker = class extends W {
+      constructor(a, b) {
+        super(a, b); var me = D.workers, idx = ++me.created, wurl = String(a);
+        this.addEventListener('error', function (e) {
+          me.errors.push('message=' + JSON.stringify(e.message || '') + ' file=' + (e.filename || '?') + ':' + (e.lineno || 0) + ' (worker #' + idx + ' of ' + me.created + ' created, script ' + wurl.split('/').slice(-3).join('/') + ')');
+          D.pending.push(probe(wurl).then(function (r) { D.workerProbes.push('#' + idx + ' ' + r.text + ' at ' + sec(performance.now())); }));
+        });
+        this.addEventListener('messageerror', function () { me.errors.push('messageerror on worker #' + idx); });
+      }
+      terminate() { D.workers.terminated++; return super.terminate(); }
+    };
+  }
+
+  /* three status dots: hover (or tap) expands one into a pill */
+  var dots = $('dots');
+  function mkdot(id) { var d = document.createElement('span'); d.id = id; d.className = 'dot warn'; d.innerHTML = '<i></i><span></span>'; d.onclick = function () { d.classList.toggle('open'); }; dots.appendChild(d); return d; }
+  function setdot(el, text, cls, title) { var open = el.classList.contains('open'); el.className = 'dot ' + cls + (open ? ' open' : ''); el.lastChild.textContent = text; el.title = title || text; }
+  var pCoop = mkdot('dbg-coop'), pCoep = mkdot('dbg-coep'), pIso = mkdot('dbg-iso');
+  setdot(pCoop, 'COOP: …', 'warn'); setdot(pCoep, 'COEP: …', 'warn');
+  var iso = window.crossOriginIsolated === true;
+  setdot(pIso, 'Isolated: ' + (iso ? 'yes' : 'no'), iso ? 'ok' : 'bad', 'crossOriginIsolated=' + window.crossOriginIsolated + ', SharedArrayBuffer=' + typeof SharedArrayBuffer + ', secure context=' + window.isSecureContext);
+  function judge(v, good) { return v === null ? ['none', 'bad'] : good.indexOf(v) >= 0 ? [v, 'ok'] : [v, 'warn']; }
+  fetch(location.href, {cache: 'no-store'}).then(function (r) {
+    hdr.coop = r.headers.get('cross-origin-opener-policy'); hdr.coep = r.headers.get('cross-origin-embedder-policy');
+    try { r.body && r.body.cancel(); } catch (e) {}
+    var a = judge(hdr.coop, ['same-origin']), b = judge(hdr.coep, ['require-corp', 'credentialless']);
+    setdot(pCoop, 'COOP: ' + a[0], a[1], 'Cross-Origin-Opener-Policy of a fresh request for this page (isolation needs same-origin)');
+    setdot(pCoep, 'COEP: ' + b[0], b[1], 'Cross-Origin-Embedder-Policy of a fresh request for this page (isolation needs require-corp or credentialless)');
+  }).catch(function (e) { setdot(pCoop, 'COOP: ?', 'warn', String(e)); setdot(pCoep, 'COEP: ?', 'warn', String(e)); });
+
+  /* boot progress text (state pill popover and Debug > Boot) */
+  function bootText() {
+    var badge = $('badge'), L = ['State: ' + (badge ? badge.textContent : '?') + '   (' + sec(performance.now()) + ' since page load)', '', 'Stages:'];
+    D.stages.forEach(function (s) { L.push('  ' + sec(s[0]).padStart(7) + '  ' + s[1]); });
+    if (D.order.length) {
+      L.push('', 'Initramfs parts (appended in this order):');
+      D.order.forEach(function (n) {
+        var f = D.files[n], pct = f.total ? Math.min(100, Math.round(100 * f.loaded / f.total)) : null, k = pct === null ? 0 : Math.round(pct / 10);
+        var st = f.state === 'done' ? 'done   ' : f.state === 'loading' ? 'loading' : f.state === 'error' ? 'ERROR  ' : 'waiting';
+        L.push('  ' + st + ' ' + n.replace(/^\.\//, '') + (f.state === 'pending' ? '' : '  ' + mib(f.loaded) + (f.total && f.state === 'loading' ? ' / ' + mib(f.total) : '')) + (pct !== null && f.state === 'loading' ? '  [' + '#'.repeat(k) + '.'.repeat(10 - k) + '] ' + pct + '%' : ''));
+      });
+    }
+    var res = performance.getEntriesByType('resource'), wasm = res.filter(function (e) { return /\.wasm$/.test(e.name.split('?')[0]); }), mods = res.filter(function (e) { return /\.js$/.test(e.name.split('?')[0]); });
+    if (wasm.length) { L.push('', 'WebAssembly files seen by the page (browser resource timing):'); wasm.forEach(function (e) { L.push('  ' + e.name.split('/').pop() + '  ' + (e.encodedBodySize ? mib(e.encodedBodySize) + '  ' : '') + (e.duration / 1000).toFixed(1) + 's'); }); }
+    L.push('', 'Kernel: ' + (D.kernelFirst === null ? 'no output yet' : 'first message at ' + sec(D.kernelFirst) + ', ' + D.kernelLines + ' lines (Debug > Kernel)'),
+      'Script requests: ' + mods.length + '   workers: ' + D.workers.created + ' created, ' + D.workers.terminated + ' terminated by the page');
+    if (D.workers.errors.length) L.push('Worker errors: ' + D.workers.errors.slice(-3).join(' | '));
+    if (D.workerProbes.length) L.push('Worker script probes after errors: ' + D.workerProbes.slice(-3).join(' | '));
+    var hb = D.hb; L.push('', 'Host heartbeat (GET runtime/dist/worker.js every 10 s): ' + hb.ok + ' ok, ' + hb.fail + ' failed');
+    hb.rows.slice(-8).forEach(function (r) { L.push('  ' + sec(r[0]).padStart(7) + '  ' + (r[1] ? 'ok  ' : 'FAIL') + ' ' + r[2]); });
+    return L.join('\n');
+  }
+  var badgeEl = $('badge'), pop = document.createElement('div'), pinned = false, popTimer = null;
+  pop.id = 'stat'; pop.hidden = true; document.body.appendChild(pop);
+  function refreshPop() { if (!pop.hidden) pop.textContent = bootText(); }
+  function showPop() { pop.style.top = (badgeEl.getBoundingClientRect().bottom + 6) + 'px'; pop.hidden = false; refreshPop(); if (!popTimer) popTimer = setInterval(refreshPop, 300); }
+  function hidePop() { if (pinned) return; pop.hidden = true; clearInterval(popTimer); popTimer = null; }
+  badgeEl.addEventListener('mouseenter', showPop); badgeEl.addEventListener('mouseleave', hidePop);
+  badgeEl.addEventListener('click', function () { if (pinned) { pinned = false; hidePop(); } else { pinned = true; showPop(); } });
+  pop.addEventListener('click', function () { pinned = false; hidePop(); });
+
+  /* file preflight */
+  function check(item) {
+    var kind = item[1], size = item[2], url = new URL(item[0], location.href).href, path = new URL(url).pathname, ac = new AbortController();
+    return fetch(url, {cache: 'no-store', signal: ac.signal}).then(function (r) {
+      var ct = (r.headers.get('content-type') || '').toLowerCase(), cl = r.headers.get('content-length'), ce = r.headers.get('content-encoding'), pr = [];
+      ac.abort();
+      if (r.status !== 200) pr.push('HTTP ' + r.status);
+      if (kind === 'js' && !/javascript|ecmascript/.test(ct)) pr.push('module scripts need a JavaScript MIME type');
+      if (kind === 'css' && ct.indexOf('css') < 0) pr.push('expected text/css');
+      if (kind === 'wasm' && ct.indexOf('application/wasm') < 0) pr.push('needs application/wasm');
+      if (ct.indexOf('text/html') >= 0) pr.push('got an HTML page (404 page or SPA fallback)');
+      if (size && cl && !ce && +cl !== size) pr.push('size ' + cl + ' but the package has ' + size + ' (truncated or altered)');
+      return {path: path, status: r.status, ct: ct, cl: cl, ce: ce, pr: pr};
+    }).catch(function (e) { return {path: path, status: 0, ct: '', cl: null, ce: null, pr: ['fetch failed: ' + e]}; });
+  }
+  function probeLayout() {
+    layoutHint = '';
+    if (!results.length || results.some(function (r) { return !r.pr.length; })) return;
+    var alt = new URL('web/dual-net.js', location.href).href;
+    fetch(alt, {cache: 'no-store'}).then(function (r) {
+      var ct = (r.headers.get('content-type') || '').toLowerCase();
+      layoutHint = r.status === 200 && /javascript/.test(ct)
+        ? 'HINT: every file is missing next to this page, but they ARE served under web/. Open ' + new URL('web/terminal.html', location.href).href + ' instead (or deploy the contents of web/ as the site root).'
+        : 'HINT: every file is missing next to this page (' + location.pathname + '). The page looks for runtime/, vendor/, webtor-fix/, dual-net.js and the .cpio files in ITS OWN folder. Deploy the whole web/ folder content together with this page.';
+      render();
+    }).catch(function () {});
+  }
+  function runAll() {
+    results = []; var i = 0; render();
+    return new Promise(function (done) {
+      (function next() {
+        var batch = RES.slice(i, i + 6); if (!batch.length) { probeLayout(); render(); return done(); } i += 6;
+        Promise.all(batch.map(check)).then(function (rs) { results = results.concat(rs); render(); next(); });
+      })();
+    });
+  }
+  function filesReport() {
+    var sw = navigator.serviceWorker && navigator.serviceWorker.controller ? navigator.serviceWorker.controller.scriptURL : 'none (not controlled)';
+    var bad = results.filter(function (r) { return r.pr.length; });
+    var L = ['Page: ' + location.href, 'Secure context: ' + window.isSecureContext + ' | Isolated: ' + window.crossOriginIsolated + ' | SharedArrayBuffer: ' + typeof SharedArrayBuffer,
+      'COOP: ' + hdr.coop + ' | COEP: ' + hdr.coep + '  (headers of a fresh request for this page)', 'Service worker controlling this page: ' + sw,
+      'Page script started: ' + (window.__t ? 'yes' : 'NO'), 'Host threads: ' + navigator.hardwareConcurrency, 'UA: ' + navigator.userAgent, '',
+      'Files: ' + results.length + '/' + RES.length + ' checked, ' + bad.length + ' with problems'];
+    results.forEach(function (r) { L.push((r.pr.length ? 'FAIL ' : 'ok   ') + r.status + ' ' + (r.ct || '-') + '  ' + r.path + (r.cl ? '  ' + r.cl + ' B' : '') + (r.pr.length ? '   <-- ' + r.pr.join('; ') : '')); });
+    if (layoutHint) L.push('', layoutHint);
+    if (errors.length) { L.push('', 'Errors seen by this page:'); errors.slice(0, 20).forEach(function (e) { L.push('  ' + e); }); }
+    return L.join('\n');
+  }
+  var ANSI = /\x1b\[[0-9;:?]*[ -\/]*[@-~]|\x1b\][^\x07\x1b]*(\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\|\x1b[=>78c]/g;
+  function kernelText() { return D.kernel ? D.kernel.replace(ANSI, '').replace(/\r\n/g, '\n').replace(/\r/g, '') : '(no kernel output yet)'; }
+  function text() { return tab === 'boot' ? bootText() : tab === 'kernel' ? kernelText() : filesReport(); }
+  function render() {
+    if (!panel || panel.hidden) return;
+    var bad = results.filter(function (r) { return r.pr.length; }), pre = $('dg-pre');
+    $('dg-note').textContent = tab === 'files' ? (layoutHint ? layoutHint + '  ' : '') + note + (bad.length ? (note ? '  ' : '') + 'Problem files: ' + bad.length + ' (first: ' + bad[0].path + ' - ' + bad[0].pr[0] + ')' : '') : '';
+    var s = text(); if (s.length === lastLen && tab !== 'boot') return; lastLen = s.length;
+    var atBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 24;
+    pre.textContent = s; if (tab === 'kernel' && atBottom) pre.scrollTop = pre.scrollHeight;
+    ['boot', 'kernel', 'files', 'xfer'].forEach(function (k) { $('dg-t-' + k).className = k === tab ? 'on' : ''; });
+    $('dg-run').style.display = tab === 'files' ? '' : 'none';
+    $('dg-xfer').hidden = tab !== 'xfer'; pre.hidden = tab === 'xfer';
+  }
+  function setTab(k) { tab = k; lastLen = -1; if (k === 'files' && !results.length) runAll(); if (k === 'xfer') listShare(); render(); var pre = $('dg-pre'); if (k === 'kernel') pre.scrollTop = pre.scrollHeight; }
+  function listShare() {
+    var box = $('dg-list'), sh = window.__share; box.textContent = '';
+    var names = sh ? sh.files() : [];
+    if (!names.length) box.textContent = 'No files yet. In the guest, write to /mnt/host to download from here.';
+    names.forEach(function (n) {
+      var b = document.createElement('button'); b.textContent = 'Download ' + n; b.style.margin = '3px';
+      b.onclick = function () {
+        var a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([sh.readFile(n)], {type: 'application/octet-stream'}));
+        a.download = n.split('/').pop(); a.click(); setTimeout(function () { URL.revokeObjectURL(a.href); }, 10000);
+      };
+      box.appendChild(b);
+    });
+  }
+  function build() {
+    if (panel) return; panel = document.createElement('div'); panel.id = 'diag'; panel.hidden = true;
+    panel.innerHTML = '<div class="bar"><b>Debug</b><button id="dg-t-boot">Boot</button><button id="dg-t-kernel">Kernel</button><button id="dg-t-files">Files</button><button id="dg-t-xfer">Transfer</button><span class="sp"></span><button id="dg-run">Re-run</button><button id="dg-copy">Copy</button><button id="dg-full">Tall</button><button id="dg-close">Close</button></div><div id="dg-note"></div><div id="dg-xfer" hidden style="padding:8px;overflow:auto;flex:1"><b>To the guest</b> (appears in /mnt/host)<br><input type="file" id="dg-up" multiple><p><b>From the guest</b> (files written to /mnt/host) <button id="dg-ls">Refresh list</button></p><div id="dg-list"></div></div><pre id="dg-pre"></pre>';
+    document.body.appendChild(panel);
+    $('dg-close').onclick = function () { panel.hidden = true; };
+    $('dg-full').onclick = function () { panel.classList.toggle('full'); $('dg-full').textContent = panel.classList.contains('full') ? 'Short' : 'Tall'; };
+    $('dg-run').onclick = runAll;
+    $('dg-ls').onclick = listShare;
+    $('dg-up').onchange = async function () {
+      if (!window.__share) return;
+      for (const f of this.files) window.__share.writeFile(f.name, new Uint8Array(await f.arrayBuffer()));
+      this.value = ''; listShare();
+    };
+    ['boot', 'kernel', 'files', 'xfer'].forEach(function (k) { $('dg-t-' + k).onclick = function () { setTab(k); }; });
+    $('dg-copy').onclick = function () {
+      var txt = tab === 'kernel' ? kernelText() : text(), b = $('dg-copy'), done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
+      if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(txt).then(done, function () {});
+      else { var ta = document.createElement('textarea'); ta.value = txt; document.body.appendChild(ta); ta.select(); try { document.execCommand('copy'); done(); } catch (e) {} ta.remove(); }
+    };
+    setInterval(render, 400);
+  }
+  function open(k) { build(); panel.hidden = false; setTab(k || tab); }
+  $('btn-debug').onclick = function () { note = ''; if (panel && !panel.hidden) { panel.hidden = true; } else open(); };
+  D.open = open;
+  setTimeout(function () {
+    if (window.__t) return; autoOpened = true;
+    note = 'The page script has not started after 8 s: a file it imports is missing, mis-typed or very slow. See below.'; build(); panel.classList.add('full'); $('dg-full').textContent = 'Short'; open('files');
+  }, 8000);
+  setInterval(function () { if (autoOpened && window.__t && panel && !panel.hidden) { panel.hidden = true; autoOpened = false; } }, 1000);
+})();
+</script>
+<script type="importmap">{"imports":{"@lowland/bytes":"./runtime/bytes/index.js","@lowland/kernel":"./runtime/dist/index.js","@lowland/kernel/plugin":"./runtime/dist/plugin.js"}}</script>
+<script type="module">
+/* URL parameters:
+   terms=3                         number of terminals/tabs (1..8); each is its own virtio console (/dev/hvcN) with its own shell
+   base=/x.cpio.xz                 override the base image (default ./initramfs-systemd3.cpio.xz)
+   with=python,/my.cpio            add overlays (names: base netcfg netcfg-adguard netcfg-dot repo terms testfixtures pyshim python, or /path.cpio); later ones win on the same file
+   without=netcfg-adguard&with=netcfg   back to the plain synthetic-DNS config (exit resolves names, no third-party DNS)
+   without=pyshim,repo             drop default overlays
+   full=1                          same as with=python (needs extra-python.cpio, which is not in this package)
+   cpio=/a.cpio,/b.cpio            explicit full list, no presets
+   verbose=1                       show kernel and systemd boot messages
+   fs=14                           font size
+   cpus=4                          vCPUs (default: all host threads = navigator.hardwareConcurrency; cpus=1 for a single CPU; max 64)
+   boot=0                          load the page without booting
+   hostnet=1                       add eth1 (TCP, UDP, ping through the host); only with node/serve.mjs
+   hostnet=dns                     same, and also use eth1's DNS (lookups then leave Tor)
+   kernel=term                     old layout: kernel messages in Terminal 1 (with 'quiet'), shells on hvc0..; default: the kernel has its own console hvc0 (Debug > Kernel, no 'quiet'); the tabs Terminal 1,2,3 are hvc1,2,3 (terms max 7)
+   network: see dual-net.js (bridge=, fp=, cache=, mode=ws|webrtc, webtor=raw|v6, fetchports=, hostmap=)   */
+import {FitAddon, Terminal} from './vendor/xterm/dist.js';
+import {bootMachine, bootConsole, consoleDevice, entropyDevice, fileSystemDevice} from '@lowland/kernel';
+import {memoryShare} from './share.js';
+import {hostNic} from './hostnic.js';
+const share = window.__share = memoryShare();
+import {startTor, makeNetwork} from './dual-net.js';
+
+const P = new URLSearchParams(location.search);
+const KCON = P.get('kernel') !== 'term';       // default: the kernel gets its own console (hvc0, shown in Debug > Kernel), shells run on hvc1.. = consoles 2,3,4; kernel=term restores the old layout
+const N = Math.max(1, Math.min(KCON ? 7 : 8, parseInt(P.get('terms') || '3', 10) || 3));
+const $ = id => document.getElementById(id), enc = new TextEncoder();
+const T0 = Date.now();
+
+/* ---------- network log tab ---------- */
+const netlog = document.createElement('pre'); netlog.id = 'netlog'; netlog.className = 'pane';
+const logLines = [];
+function log(s) {
+  logLines.push(((Date.now() - T0) / 1000).toFixed(1).padStart(6) + 's  ' + s);
+  if (logLines.length > 600) logLines.splice(0, logLines.length - 600);
+  netlog.textContent = logLines.join('\n'); netlog.scrollTop = netlog.scrollHeight;
+}
+const badge = (id, text, cls) => { const b = $(id); b.textContent = text; b.className = 'badge ' + (cls || ''); };
+
+/* ---------- terminals ---------- */
+const terms = [];      // {term, fit, ctl, con, out}
+let active = 0;
+function termTheme() { return {background: '#000000', foreground: '#d6dde6', cursor: '#4da3ff', selectionBackground: '#33557a'}; }
+for (let i = 0; i < N; i++) {
+  const el = document.createElement('div'); el.className = 'pane'; $('panes').append(el);
+  const term = new Terminal({convertEol: true, scrollback: 5000, cursorBlink: true, fontSize: +P.get('fs') || 14,
+    fontFamily: 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace', theme: termTheme()});
+  const fit = new FitAddon(); term.loadAddon(fit); term.open(el);
+  const t = {term, fit, el, ctl: null, con: null, out: '', dec: new TextDecoder()};
+  const stdin = new ReadableStream({start(c) { t.ctl = c; }});
+  const stdout = new WritableStream({write(chunk) {
+    t.out += t.dec.decode(chunk, {stream: true}); if (t.out.length > 400000) t.out = t.out.slice(-200000);
+    return new Promise(r => term.write(chunk, r));            // await xterm: real backpressure to the guest
+  }});
+  t.con = consoleDevice(stdin, stdout);
+  term.onData(d => sendKeys(i, d));
+  term.attachCustomKeyEventHandler(e => {          // desktop: Ctrl+Shift+C / Ctrl+Insert copy the xterm selection
+    if (e.type === 'keydown' && term.hasSelection() && ((e.ctrlKey && e.shiftKey && e.code === 'KeyC') || (e.ctrlKey && e.code === 'Insert'))) { copyText(term.getSelection()); return false; }
+    return true;
+  });
+  term.onResize(({cols, rows}) => { try { t.con.resize(cols, rows); } catch {} });
+  terms.push(t);
+}
+$('panes').append(netlog);
+
+let ctrl = false;
+function setCtrl(v) { ctrl = v; const b = document.querySelector('[data-k="ctrl"]'); if (b) b.classList.toggle('on', v); }
+function sendKeys(i, d) {
+  let out = d;
+  if (ctrl && d.length === 1) { const c = d.toLowerCase().charCodeAt(0); if (c >= 97 && c <= 122) out = String.fromCharCode(c - 96); setCtrl(false); }
+  try { terms[i].ctl.enqueue(enc.encode(out)); } catch (e) { log('input error: ' + e); }
+}
+const sendActive = s => active < N && sendKeys(active, s);
+
+/* ---------- tabs ---------- */
+const tabs = [];
+function show(i) {
+  active = i;
+  tabs.forEach((b, j) => b.classList.toggle('on', j === i));
+  terms.forEach((t, j) => t.el.classList.toggle('on', j === i));
+  netlog.classList.toggle('on', i === N);
+  if (i < N) { fitAll(); terms[i].term.focus(); } else netlog.scrollTop = netlog.scrollHeight;
+}
+for (let i = 0; i <= N; i++) {
+  const b = document.createElement('button'); b.textContent = i < N ? 'Terminal ' + (i + 1) : 'Network log';
+  b.onclick = () => show(i); $('tabs').append(b); tabs.push(b);
+}
+function fitAll() { for (const t of terms) { try { t.fit.fit(); } catch {} } }
+let fitTimer; new ResizeObserver(() => { clearTimeout(fitTimer); fitTimer = setTimeout(fitAll, 60); }).observe($('panes'));
+const vv = window.visualViewport;
+const setVh = () => document.documentElement.style.setProperty('--vh', (vv ? vv.height : innerHeight) + 'px');
+vv?.addEventListener('resize', setVh); setVh();
+
+/* ---------- extra keys (phones have no Esc/Tab/Ctrl/arrows) ---------- */
+const KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['Clear', 'clear'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
+  ['|', '|'], ['/', '/'], ['-', '-'], ['~', '~'], ['^C', '\x03'], ['^D', '\x04'], ['^L', '\x0c'], ['Paste', 'paste']];
+for (const [label, seq] of KEYS) {
+  const b = document.createElement('button'); b.textContent = label;
+  if (seq === 'ctrl') b.dataset.k = 'ctrl';
+  b.addEventListener('pointerdown', e => e.preventDefault());       // keep the soft keyboard / terminal focus
+  b.onclick = async () => {
+    if (seq === 'ctrl') return setCtrl(!ctrl);
+    if (seq === 'clear') {       // xterm clear(): drops scrollback, keeps the prompt line; on the Network log tab it empties the log
+      if (active < N) { terms[active].term.clear(); terms[active].term.focus(); } else { logLines.length = 0; netlog.textContent = ''; }
+      return;
+    }
+    if (seq === 'paste') { try { sendActive(await navigator.clipboard.readText()); } catch (e) { log('paste failed: ' + e); } return; }
+    sendActive(seq); if (active < N) terms[active].term.focus();
+  };
+  $('keys').append(b);
+}
+$('btn-keys').onclick = () => $('keys').classList.toggle('show');
+$('btn-reboot').onclick = () => location.reload();
+
+/* ---------- quick tests (typed into the active terminal like a user would) ---------- */
+const TESTS = [
+  ['resolved', "resolvectl status | head -14; resolvectl query pypi.org | head -4"],
+  ['hostname', "hostnamectl | head -6"],
+  ['/usr writable?', "touch /usr/.w && rm /usr/.w && echo '/usr is writable' || echo '/usr is READ-ONLY'"],
+  ['Network', "networkctl --no-pager status eth0 | head -12"],
+  ['curl https', "curl -sS -o /dev/null -w 'tls verify=%{ssl_verify_result} http=%{http_code} ip=%{remote_ip}\\n' https://pypi.org/simple/six/"],
+  ['git clone', "git clone --depth 1 https://github.com/alpinelinux/apk-tools /tmp/apk-tools && git --no-pager -C /tmp/apk-tools log --oneline -1"],
+  ['pip install', "pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check six requests && python3 -c 'import requests;print(requests.get(\"https://pypi.org/simple/six/\").status_code)'"],
+  ['apk add', "apk --no-cache --allow-untrusted --repositories-file /dev/null -X https://assets.low.land/apk/wasm32/Packages.adb add zstd && zstd --version"],
+];
+for (const [label, cmd] of TESTS) {
+  const b = document.createElement('button'); b.textContent = label; b.title = cmd;
+  b.onclick = () => { sendActive(cmd + '\n'); $('menu').hidden = true; if (active < N) terms[active].term.focus(); };
+  $('menu').append(b);
+}
+{ const b = document.createElement('button'); b.textContent = 'Run all'; b.className = 'on';
+  b.onclick = () => { sendActive(TESTS.map(t => t[1]).join('\n') + '\n'); $('menu').hidden = true; }; $('menu').append(b); }
+$('btn-tests').onclick = () => { $('menu').hidden = !$('menu').hidden; };
+
+/* ---------- copy: xterm.js cannot do touch selection, so show the text in a native, selectable textarea ---------- */
+function toast(m) { const t = $('toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 1800); }
+async function copyText(text) {
+  try { await navigator.clipboard.writeText(text); toast('Copied ' + text.length + ' characters'); return true; } catch {}
+  const ta = $('copytext'), prev = [ta.selectionStart, ta.selectionEnd];       // fallback for non-secure contexts
+  const tmp = document.createElement('textarea'); tmp.value = text; tmp.style.cssText = 'position:fixed;opacity:0'; document.body.append(tmp); tmp.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch {} tmp.remove();
+  toast(ok ? 'Copied ' + text.length + ' characters' : 'Copy blocked: select the text and use the Android menu'); return ok;
+}
+function bufferText(term) {
+  const b = term.buffer.active, lines = [];
+  for (let y = 0; y < b.length; y++) {
+    const l = b.getLine(y); if (!l) continue; const t = l.translateToString(true);
+    if (l.isWrapped && lines.length) lines[lines.length - 1] += t; else lines.push(t);   // re-join soft-wrapped lines
+  }
+  while (lines.length && lines[lines.length - 1] === '') lines.pop();
+  return lines.join('\n');
+}
+function openCopy() {
+  if (active >= N) return;
+  const sel = terms[active].term.hasSelection() ? terms[active].term.getSelection() : '';
+  $('copytext').value = bufferText(terms[active].term); $('copyview').hidden = false;
+  const ta = $('copytext'); ta.scrollTop = ta.scrollHeight;
+  if (sel) { const i = ta.value.lastIndexOf(sel.split('\n')[0]); if (i >= 0) { ta.setSelectionRange(i, Math.min(ta.value.length, i + sel.length)); } }
+}
+$('btn-copy').onclick = openCopy;
+$('cp-close').onclick = () => { $('copyview').hidden = true; if (active < N) terms[active].term.focus(); };
+$('cp-all').onclick = () => copyText($('copytext').value);
+$('cp-last').onclick = () => copyText($('copytext').value.split('\n').slice(-100).join('\n'));
+$('cp-sel').onclick = () => { const ta = $('copytext'); const t = ta.value.slice(ta.selectionStart, ta.selectionEnd); if (t) copyText(t); else toast('Nothing selected: long-press the text first'); };
+{ const b = document.createElement('button'); b.textContent = 'Copy'; b.addEventListener('pointerdown', e => e.preventDefault()); b.onclick = openCopy; $('keys').prepend(b); }
+
+/* ---------- initramfs overlays: named, so each can be swapped or dropped ---------- */
+const OVERLAYS = {
+  base:   P.get('base') || './initramfs-systemd3.cpio.xz',   // systemd + curl, openssl, apk, CA store, terminals, sysext, sudo
+  'netcfg-adguard': './extra-netcfg-adguard.cpio', // DEFAULT: eth0, AdGuard DNS-over-TLS
+  netcfg: './extra-netcfg.cpio',         // eth0, DNS = the virtual gateway
+  'netcfg-dot': './extra-netcfg-dot.cpio', // eth0, Cloudflare + Quad9 DNS-over-TLS
+  'hostnet-dns': './extra-hostnet-dns.cpio',   // ?hostnet=dns : also use the DNS server eth1 offers
+  hostnet: './extra-hostnet.cpio',       // ?hostnet=1 : eth1 through passt (serve with node/serve.mjs)
+  repo:   './extra-repo.cpio',           // apk repository address + signing key
+  terms:  './extra-terms.cpio',          // old layout for kernel=term
+  testfixtures: './extra-testfixtures.cpio.xz', // ?with=testfixtures : the removed test units and users
+  pyshim: './extra-pyshim.cpio',         // mmap shim for python installed with apk add
+  python: './extra-python.cpio',         // optional, not in the package
+};
+const DEFAULT_OVERLAYS = ['base', 'netcfg-adguard', 'repo', ...(KCON ? [] : ['terms']), 'pyshim'];
+function initramfsList() {
+  const csv = k => (P.get(k) || '').split(',').map(x => x.trim()).filter(Boolean);
+  const resolve = n => OVERLAYS[n] || (/^(\.{0,2}\/|https?:)/.test(n) ? n : (() => { throw new Error('unknown overlay: ' + n); })());
+  if (P.get('cpio')) return csv('cpio');                                  // explicit full list, no presets
+  const drop = new Set(csv('without'));
+  const names = [...DEFAULT_OVERLAYS, ...(P.get('full') ? ['python'] : []), ...csv('with')].filter(n => !drop.has(n));
+  if (['1', 'dns'].includes(P.get('hostnet'))) names.push('hostnet', ...(P.get('hostnet') === 'dns' ? ['hostnet-dns'] : []));
+  return names.map(resolve);
+}
+
+/* ---------- boot ---------- */
+let torP = null, torGen = 0, torRestarting = false;       // torP is re-pointed by the "Tor ↻" button; the network layer reads it lazily via () => torP
+function beginTor() {
+  const gen = ++torGen;
+  const p = startTor(P, log).then(c => { if (gen === torGen) badge('badge2', 'Tor: ready', 'ok'); return c; },
+                                  e => { if (gen === torGen) badge('badge2', 'Tor: failed', 'bad'); log('Tor FAILED: ' + (e && (e.message || JSON.stringify(e)) || e)); throw e; });
+  p.catch(() => {});
+  torP = p; badge('badge2', 'Tor: connecting', 'warn');
+  return p;
+}
+beginTor();
+$('btn-tor').onclick = async () => {
+  if (torRestarting) return; torRestarting = true;
+  log('--- Tor restart requested ---'); badge('badge2', 'Tor: restarting', 'warn');
+  try {
+    // close the old client if it is up (wait at most 1.5 s: a stuck connect attempt must not block the restart)
+    const c = await Promise.race([torP, new Promise(r => setTimeout(() => r(null), 1500))]).catch(() => null);
+    if (c && typeof c.close === 'function') { try { await c.close(); log('old Tor client closed'); } catch (e) { log('old Tor client close() failed: ' + (e && e.message || e)); } }
+  } finally { torRestarting = false; beginTor(); }
+};
+const msg = s => terms[0].term.write(s.replace(/\n/g, '\r\n'));
+
+const dbg = window.__dbg || {stage() {}, file() {}, kernelWrite() {}, crashInfo() { return ''; }};
+async function boot() {
+  show(0); fitAll(); dbg.stage('boot(): fetching initramfs parts');
+  const list = initramfsList();
+  if (KCON) dbg.kernelWrite('Loading initramfs: ' + list.join(' + ') + '\n'); else msg('Loading initramfs: ' + list.join(' + ') + '\n');
+  const parts = [];
+  for (const u of list) dbg.file(u, 'pending');
+  for (const u of list) {
+    dbg.file(u, 'loading', 0, 0);
+    const r = await fetch(u); if (!r.ok) { dbg.file(u, 'error'); throw new Error(u + ': HTTP ' + r.status); }
+    const enc = r.headers.get('content-encoding'), total = enc ? 0 : (+r.headers.get('content-length') || 0);   // compressed transfer: length unknown
+    const rd = r.body.getReader(), chunks = []; let got = 0;
+    for (;;) { const {done, value} = await rd.read(); if (done) break; chunks.push(value); got += value.length; dbg.file(u, 'loading', got, total); }
+    const buf = new Uint8Array(got); { let o = 0; for (const c of chunks) { buf.set(c, o); o += c.length; } }
+    parts.push(buf); dbg.file(u, 'done', got, got);
+  }
+  dbg.stage('initramfs parts loaded (' + parts.reduce((a, x) => a + x.length, 0) + ' bytes)');
+  const pad4 = n => (n + 3) & ~3;                                  // NUL-pad every part to 4 bytes: required after a compressed part
+  const initcpio = new Uint8Array(parts.reduce((a, x) => a + pad4(x.length), 0)); { let o = 0; for (const x of parts) { initcpio.set(x, o); o += pad4(x.length); } }
+  log('initramfs overlays: ' + list.join(' + ') + ' (' + parts.map(x => x.length).join(' + ') + ' bytes)');
+  const nw = makeNetwork(P, log, () => torP);
+  const attachment = nw.network.attach({});
+  log('virtio NIC attached: guest ' + attachment.address + ' gateway ' + nw.network.gateway + ' fetchports ' + [...nw.fetchPorts]);
+  for (const t of terms) t.con.resize(t.term.cols, t.term.rows);      // the machine reads the size at boot
+  // kernel + early systemd messages arrive on the boot console. Default: into Debug > Kernel (Terminal 1 stays clean); ?kernel=term sends them to Terminal 1 as before
+  const kernelToTerm = !KCON, kdec = new TextDecoder(), kdec2 = new TextDecoder();
+  const bootOut = new WritableStream({write(chunk) {
+    dbg.kernelWrite(kdec.decode(chunk, {stream: true}));
+    if (!kernelToTerm) return;
+    terms[0].out += terms[0].dec.decode(chunk, {stream: true}); return new Promise(r => terms[0].term.write(chunk, r));
+  }});
+  const args = P.get('verbose') ? ['systemd.log_level=info', 'systemd.log_target=console', 'systemd.show_status=0']
+                                : [...(kernelToTerm ? ['quiet'] : []), 'systemd.log_level=warning', 'systemd.show_status=0'];     // no 'quiet' when the kernel log has its own panel
+  const hc = navigator.hardwareConcurrency || 1, reqCpus = parseInt(P.get('cpus'), 10);
+  const ncpus = Math.max(1, Math.min(reqCpus > 0 ? reqCpus : hc, 64));      // default: all host threads; ?cpus=N overrides (?cpus=1 = single CPU); kernel NR_CPUS=64
+  log('vCPUs: ' + ncpus + (reqCpus > 0 ? ' (from ?cpus=)' : ' (default: all host threads)') + ', host reports ' + hc);
+  dbg.stage('bootMachine(): loading the kernel wasm, starting ' + ncpus + ' vCPU(s)');
+  const extraNics = [];
+  if (['1', 'dns'].includes(P.get('hostnet'))) {
+    let nic1; const ws = new WebSocket(new URL('hostnet', new URL('/', location.href)).href.replace(/^http/, 'ws'));
+    ws.binaryType = 'arraybuffer';
+    ws.onmessage = e => nic1.receive(new Uint8Array(e.data));
+    nic1 = hostNic(f => { if (ws.readyState === 1 && ws.bufferedAmount < 1 << 20) ws.send(f.slice()); });
+    await new Promise(resolve => { ws.onopen = () => { log('eth1: host bridge connected'); resolve(); };
+      ws.onerror = () => { log('eth1: no bridge; serve this folder with: node node/serve.mjs'); resolve(); }; });
+    ws.onclose = () => log('eth1: host bridge closed');
+    extraNics.push(nic1.plugin);
+  }
+  const machine = await bootMachine({cpus: ncpus, args, initcpio,
+    plugins: [bootConsole(bootOut),
+              ...(KCON ? [consoleDevice(null, new WritableStream({write(chunk) { dbg.kernelWrite(kdec2.decode(chunk, {stream: true})); }}))] : []),   // hvc0: kernel + systemd console, output only
+              ...terms.map(t => t.con), entropyDevice(), attachment, ...extraNics, fileSystemDevice(share.fs, {tag: 'host', cache: false})]});
+  badge('badge', 'running', 'ok'); window.__t.booted = true; dbg.stage('bootMachine resolved: kernel running');
+  machine.closed.then(() => { badge('badge', 'stopped', 'bad'); msg('\n[machine stopped]\n'); },
+                      async e => { badge('badge', 'crashed', 'bad'); if (dbg.settle) await dbg.settle(); msg('\n[machine crashed: ' + (e && e.message || e) + ']\n[' + dbg.crashInfo() + ']\n'); log('machine crashed: ' + (e && e.stack || e) + '\n' + dbg.crashInfo()); });
+}
+window.__t = {N, term: i => terms[i].term, booted: false, out: i => terms[i].out, type: (i, s) => sendKeys(i, s), log: () => logLines.slice(), active: () => active};
+window.addEventListener('error', e => log('error: ' + e.message));
+window.addEventListener('unhandledrejection', e => log('unhandled: ' + (e.reason && e.reason.message || e.reason)));
+if (!window.crossOriginIsolated) { msg('Error: page is not cross-origin isolated (serve with COOP/COEP headers).\n'); badge('badge', 'not isolated', 'bad'); }
+else if (P.get('boot') !== '0') boot().catch(e => { badge('badge', 'boot error', 'bad'); msg('\nBoot error: ' + (e && e.message || e) + '\n'); log('BOOT ERROR: ' + (e && e.stack || e)); });
+show(0);
+</script>
+</body>
+</html>

@@ -1,0 +1,8 @@
+{
+  "name": "systemd-wasm",
+  "version": "0.1.0",
+  "type": "module",
+  "exports": "./node/index.mjs",
+  "bin": { "systemd-wasm": "./node/cli.mjs" },
+  "engines": { "node": ">=22.3" }
+}
