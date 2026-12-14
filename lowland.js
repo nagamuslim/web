@@ -31,7 +31,7 @@ export async function boot({ cpus = Math.min(4, globalThis.navigator?.hardwareCo
   disks = [], share, hostNet, read = fetchBytes, network = browserNetwork, tor,
   onData = () => {}, onKernel = () => {}, timeoutMs = 120000 } = {}) {
   const nic = net === 'none' ? null : await network(net, tor);
-  const extra = [...(nic ? [nic.netcfg] : []), 'repo', 'pyshim', ...(hostNet ? ['hostnet', ...(nic ? [] : ['hostnet-dns'])] : [])];
+  const extra = [...(nic ? [nic.netcfg] : []), 'repo', 'repo-nagamuslim', 'pyshim', ...(hostNet ? ['hostnet', ...(nic ? [] : ['hostnet-dns'])] : [])];
   const names = ['initramfs-systemd3.cpio.xz', ...extra.map(n => `extra-${n}.cpio`)];
   const parts = await Promise.all(names.map(n => read(new URL(n, here))));
   const pad4 = n => (n + 3) & ~3;
