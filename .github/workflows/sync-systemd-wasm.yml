@@ -3,6 +3,8 @@ name: Sync systemd-wasm web submodule
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/**'
   workflow_dispatch:
 
 jobs:
