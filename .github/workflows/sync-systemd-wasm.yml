@@ -1,0 +1,15 @@
+name: Sync systemd-wasm web submodule
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Trigger systemd-wasm submodule sync
+        env:
+          GH_TOKEN: ${{ secrets.UPDATE_PAT }}
+        run: gh workflow run sync-web-submodule.yml -R nagamuslim/systemd-wasm --ref main
