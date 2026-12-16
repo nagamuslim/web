@@ -396,6 +396,33 @@ function sendKeys(i, d) {
 }
 const sendActive = s => active < N && sendKeys(active, s);
 
+/* ---------- touch + wheel scrolling for full-screen apps (htop, nano, less) ----------
+   Full-screen apps use xterm's ALTERNATE buffer, which has no scrollback, so a drag or wheel did nothing.
+   While the alternate buffer is showing, a vertical drag / wheel turns into Up/Down arrow keys. In the normal
+   buffer nothing changes: xterm keeps scrolling its own scrollback. */
+const TOUCH_LINE_PX = +P.get('touchpx') || 18;          // finger travel per line; ?touchpx=N to tune on a device
+terms.forEach((t, i) => {
+  const alt = () => t.term.buffer.active.type === 'alternate';
+  const sync = () => { t.el.style.touchAction = alt() ? 'none' : ''; };   // let our handler own the gesture only in alt mode
+  try { t.term.buffer.onBufferChange(sync); } catch {}
+  let y0 = null, acc = 0;
+  t.el.addEventListener('touchstart', e => { y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, {passive: true});
+  t.el.addEventListener('touchend', () => { y0 = null; }, {passive: true});
+  t.el.addEventListener('touchmove', e => {
+    if (y0 === null || !alt()) return;
+    const y = e.touches[0].clientY; acc += y - y0; y0 = y;
+    const n = Math.trunc(acc / TOUCH_LINE_PX); if (!n) { e.preventDefault(); return; }
+    acc -= n * TOUCH_LINE_PX;
+    sendKeys(i, (n > 0 ? '\x1b[A' : '\x1b[B').repeat(Math.min(Math.abs(n), 30)));   // drag down = earlier content = Up
+    e.preventDefault();
+  }, {passive: false});
+  t.el.addEventListener('wheel', e => {                  // desktop wheel; capture so we run before xterm's own handler
+    if (!alt()) return;
+    sendKeys(i, (e.deltaY < 0 ? '\x1b[A' : '\x1b[B').repeat(3));
+    e.preventDefault(); e.stopPropagation();
+  }, {passive: false, capture: true});
+});
+
 /* ---------- tabs ---------- */
 const tabs = [];
 function show(i) {
@@ -417,6 +444,7 @@ vv?.addEventListener('resize', setVh); setVh();
 
 /* ---------- extra keys (phones have no Esc/Tab/Ctrl/arrows) ---------- */
 const KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['Clear', 'clear'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
+  ['PgUp', '\x1b[5~'], ['PgDn', '\x1b[6~'], ['Home', '\x1b[H'], ['End', '\x1b[F'],
   ['|', '|'], ['/', '/'], ['-', '-'], ['~', '~'], ['^C', '\x03'], ['^D', '\x04'], ['^L', '\x0c'], ['Paste', 'paste']];
 for (const [label, seq] of KEYS) {
   const b = document.createElement('button'); b.textContent = label;
