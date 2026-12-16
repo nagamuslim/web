@@ -367,7 +367,7 @@ let active = 0;
 function termTheme() { return {background: '#000000', foreground: '#d6dde6', cursor: '#4da3ff', selectionBackground: '#33557a'}; }
 for (let i = 0; i < N; i++) {
   const el = document.createElement('div'); el.className = 'pane'; $('panes').append(el);
-  const term = new Terminal({convertEol: true, scrollback: 5000, cursorBlink: true, fontSize: +P.get('fs') || 14,
+  const term = new Terminal({convertEol: true, scrollback: 5000, scrollSensitivity: +P.get('wheel') || 4, cursorBlink: true, fontSize: +P.get('fs') || 14,
     fontFamily: 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace', theme: termTheme()});
   const fit = new FitAddon(); term.loadAddon(fit); term.open(el);
   const t = {term, fit, el, ctl: null, con: null, out: '', dec: new TextDecoder()};
@@ -396,27 +396,30 @@ function sendKeys(i, d) {
 }
 const sendActive = s => active < N && sendKeys(active, s);
 
-/* ---------- touch + wheel scrolling for full-screen apps (htop, nano, less) ----------
-   Full-screen apps use xterm's ALTERNATE buffer, which has no scrollback, so a drag or wheel did nothing.
-   While the alternate buffer is showing, a vertical drag / wheel turns into Up/Down arrow keys. In the normal
-   buffer nothing changes: xterm keeps scrolling its own scrollback. */
-const TOUCH_LINE_PX = +P.get('touchpx') || 18;          // finger travel per line; ?touchpx=N to tune on a device
+/* ---------- touch + wheel scrolling ----------
+   The bundled xterm.js (6.x, VS Code-style scrollbar) has NO touch scrolling: a finger drag did nothing, in the normal
+   buffer (scrollback) or in full-screen apps. Normal buffer: a drag scrolls the scrollback 1:1 (term.scrollLines).
+   Alternate buffer (htop, nano, less have no scrollback): a drag / wheel is sent as Up/Down arrow keys. */
+const TOUCH_LINE_PX = +P.get('touchpx') || 18;          // alt buffer: finger travel per arrow key; ?touchpx=N to tune
 terms.forEach((t, i) => {
   const alt = () => t.term.buffer.active.type === 'alternate';
-  const sync = () => { t.el.style.touchAction = alt() ? 'none' : ''; };   // let our handler own the gesture only in alt mode
-  try { t.term.buffer.onBufferChange(sync); } catch {}
+  const rowPx = () => { const s = t.el.querySelector('.xterm-screen'); return (s && t.term.rows) ? Math.max(8, s.clientHeight / t.term.rows) : 16; };
+  t.el.style.touchAction = 'none';                       // we own one-finger gestures on a terminal pane
   let y0 = null, acc = 0;
   t.el.addEventListener('touchstart', e => { y0 = e.touches.length === 1 ? e.touches[0].clientY : null; acc = 0; }, {passive: true});
   t.el.addEventListener('touchend', () => { y0 = null; }, {passive: true});
+  t.el.addEventListener('touchcancel', () => { y0 = null; }, {passive: true});
   t.el.addEventListener('touchmove', e => {
-    if (y0 === null || !alt()) return;
-    const y = e.touches[0].clientY; acc += y - y0; y0 = y;
-    const n = Math.trunc(acc / TOUCH_LINE_PX); if (!n) { e.preventDefault(); return; }
-    acc -= n * TOUCH_LINE_PX;
-    sendKeys(i, (n > 0 ? '\x1b[A' : '\x1b[B').repeat(Math.min(Math.abs(n), 30)));   // drag down = earlier content = Up
+    if (y0 === null) return;
     e.preventDefault();
+    const y = e.touches[0].clientY; acc += y - y0; y0 = y;
+    const px = alt() ? TOUCH_LINE_PX : rowPx();
+    const n = Math.trunc(acc / px); if (!n) return;
+    acc -= n * px;                                       // n > 0: finger moved down = show earlier content
+    if (alt()) sendKeys(i, (n > 0 ? '\x1b[A' : '\x1b[B').repeat(Math.min(Math.abs(n), 30)));
+    else t.term.scrollLines(-n);
   }, {passive: false});
-  t.el.addEventListener('wheel', e => {                  // desktop wheel; capture so we run before xterm's own handler
+  t.el.addEventListener('wheel', e => {                  // wheel: only the alternate buffer needs help; capture = before xterm's handler
     if (!alt()) return;
     sendKeys(i, (e.deltaY < 0 ? '\x1b[A' : '\x1b[B').repeat(3));
     e.preventDefault(); e.stopPropagation();
