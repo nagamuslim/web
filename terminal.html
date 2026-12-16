@@ -396,6 +396,11 @@ function sendKeys(i, d) {
 }
 const sendActive = s => active < N && sendKeys(active, s);
 
+/* Cursor/Home/End keys depend on the terminal mode: with DECCKM on (htop, less, vim, ncurses keypad()) the keys are ESC O x, else ESC [ x.
+   A fixed ESC [ A is ignored by htop. Same rule xterm.js applies to a real keyboard. */
+const curKey = (i, seq) => { const m = /^\x1b\[([ABCDHF])$/.exec(seq); return (m && i < N && terms[i].term.modes.applicationCursorKeysMode) ? '\x1bO' + m[1] : seq; };
+const sendActive2 = s => active < N && sendKeys(active, curKey(active, s));
+
 /* ---------- touch + wheel scrolling ----------
    The bundled xterm.js (6.x, VS Code-style scrollbar) has NO touch scrolling: a finger drag did nothing, in the normal
    buffer (scrollback) or in full-screen apps. Normal buffer: a drag scrolls the scrollback 1:1 (term.scrollLines).
@@ -416,12 +421,12 @@ terms.forEach((t, i) => {
     const px = alt() ? TOUCH_LINE_PX : rowPx();
     const n = Math.trunc(acc / px); if (!n) return;
     acc -= n * px;                                       // n > 0: finger moved down = show earlier content
-    if (alt()) sendKeys(i, (n > 0 ? '\x1b[A' : '\x1b[B').repeat(Math.min(Math.abs(n), 30)));
+    if (alt()) sendKeys(i, curKey(i, n > 0 ? '\x1b[A' : '\x1b[B').repeat(Math.min(Math.abs(n), 30)));
     else t.term.scrollLines(-n);
   }, {passive: false});
   t.el.addEventListener('wheel', e => {                  // wheel: only the alternate buffer needs help; capture = before xterm's handler
     if (!alt()) return;
-    sendKeys(i, (e.deltaY < 0 ? '\x1b[A' : '\x1b[B').repeat(3));
+    sendKeys(i, curKey(i, e.deltaY < 0 ? '\x1b[A' : '\x1b[B').repeat(3));
     e.preventDefault(); e.stopPropagation();
   }, {passive: false, capture: true});
 });
@@ -460,7 +465,7 @@ for (const [label, seq] of KEYS) {
       return;
     }
     if (seq === 'paste') { try { sendActive(await navigator.clipboard.readText()); } catch (e) { log('paste failed: ' + e); } return; }
-    sendActive(seq); if (active < N) terms[active].term.focus();
+    sendActive2(seq); if (active < N) terms[active].term.focus();
   };
   $('keys').append(b);
 }
