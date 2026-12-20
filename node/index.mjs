@@ -3,9 +3,35 @@ import { readFile } from 'node:fs/promises';
 import { lookup } from 'node:dns/promises';
 import net_ from 'node:net';
 import { once } from 'node:events';
-import { Duplex } from 'node:stream';
 
 register('./hooks.mjs', import.meta.url);
+// Minimal net.Socket -> web streams adapter. Duplex.toWeb() can throw an uncaught TypeError from inside Node
+// (adapters.js: `controller.error(error)` after `controller = undefined`) when a socket errors during teardown,
+// which kills the whole process.
+function socketToWeb(socket) {
+  const readable = new ReadableStream({
+    start(c) {
+      socket.on('data', (d) => {
+        try { c.enqueue(new Uint8Array(d.buffer, d.byteOffset, d.byteLength)); if (c.desiredSize <= 0) socket.pause(); } catch {}
+      });
+      socket.on('end', () => { try { c.close(); } catch {} });
+      socket.on('error', (e) => { try { c.error(e); } catch {} });
+      socket.on('close', () => { try { c.close(); } catch {} });
+    },
+    pull() { socket.resume(); },
+    cancel() { socket.destroy(); },
+  }, { highWaterMark: 64 * 1024, size: (c) => c.byteLength });
+  const writable = new WritableStream({
+    write(chunk) { return new Promise((res, rej) => socket.write(chunk, (e) => (e ? rej(e) : res()))); },
+    close() {
+      if (socket.destroyed || socket.writableEnded) return;
+      return new Promise((res) => { socket.once('close', res); socket.end(res); });
+    },
+    abort() { socket.destroy(); },
+  });
+  return { readable, writable };
+}
+
 export const { memoryShare } = await import('../share.js');
 
 /**
@@ -33,10 +59,13 @@ export async function boot(options = {}) {
         let { hostname: host, port } = session.target;
         if (!options.allowLocal && blocked.check(host)) throw new Error(`blocked local address ${host}`);
         if (host === '192.0.2.1') host = '127.0.0.1';
-        const socket = net_.connect({ host, port, signal: session.signal });
+        // allowHalfOpen: when the server finishes sending, keep our write side open until the guest closes.
+        // Without it Node ends the socket as soon as the server's FIN arrives, the guest->host pipe is cancelled and
+        // the guest gets an RST while the last part of the response is still being delivered (stop-and-wait).
+        const socket = net_.connect({ host, port, signal: session.signal, allowHalfOpen: true });
         socket.on('error', () => {});
         await once(socket, 'connect');
-        const s = Duplex.toWeb(socket);
+        const s = socketToWeb(socket);
         await Promise.all([session.readable.pipeTo(s.writable), s.readable.pipeTo(session.writable)]);
       },
     });
@@ -60,11 +89,11 @@ export async function boot(options = {}) {
   const servers = new Set();
   const forward = async (hostPort, guestPort) => {
     if (!attachment) throw new Error("forward() needs net: 'host'");
-    const server = net_.createServer(async socket => {
+    const server = net_.createServer({ allowHalfOpen: true }, async socket => {
       socket.on('error', () => {});
       try {
         const c = await attachment.connect({ port: guestPort });
-        const s = Duplex.toWeb(socket);
+        const s = socketToWeb(socket);
         await Promise.all([s.readable.pipeTo(c.writable), c.readable.pipeTo(s.writable)]);
       } catch { socket.destroy(); }
     });

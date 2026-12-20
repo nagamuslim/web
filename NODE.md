@@ -80,3 +80,7 @@ this dropbear only has inetd mode:
     printf '[Socket]\nListenStream=22\nAccept=yes\n' > /run/systemd/system/sshi.socket
     printf '[Service]\nExecStart=-/usr/sbin/dropbear -i -r /etc/dropbear/k -s\nStandardInput=socket\n' > /run/systemd/system/sshi@.service
     systemctl daemon-reload && systemctl start sshi.socket
+
+## Extra overlays and test fixtures
+`boot({ overlays: ['extra-testfixtures.cpio.xz'] })` appends initramfs files that sit next to `lowland.js` (after the built-in overlays). This is what
+`systemd-wasm/source/tests/run_tests.py` uses for the `t7` group. There is no `net: 'tor'` in Node; the Tor transport is browser-only.

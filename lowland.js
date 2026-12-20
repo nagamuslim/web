@@ -26,13 +26,14 @@ async function browserNetwork(mode, torParams) {
  * Boot the guest.
  *   net (browser): 'none' (default), 'fetch' (guest http:// only, CORS applies) or 'tor'.
  *   onData(bytes): shell terminal output. onKernel(bytes): kernel log.
+ *   overlays: extra initramfs file names next to lowland.js, appended after the built-in ones (e.g. ['extra-testfixtures.cpio.xz']).
  */
 export async function boot({ cpus = Math.min(4, globalThis.navigator?.hardwareConcurrency ?? 1), net = 'none',
-  disks = [], share, hostNet, read = fetchBytes, network = browserNetwork, tor,
+  disks = [], share, hostNet, read = fetchBytes, network = browserNetwork, tor, overlays = [],
   onData = () => {}, onKernel = () => {}, timeoutMs = 120000 } = {}) {
   const nic = net === 'none' ? null : await network(net, tor);
   const extra = [...(nic ? [nic.netcfg] : []), 'repo', 'repo-nagamuslim', 'pyshim', ...(hostNet ? ['hostnet', ...(nic ? [] : ['hostnet-dns'])] : [])];
-  const names = ['initramfs-systemd3.cpio.xz', ...extra.map(n => `extra-${n}.cpio`)];
+  const names = ['initramfs-systemd3.cpio.xz', ...extra.map(n => `extra-${n}.cpio`), ...overlays];
   const parts = await Promise.all(names.map(n => read(new URL(n, here))));
   const pad4 = n => (n + 3) & ~3;
   const initcpio = new Uint8Array(parts.reduce((a, p) => a + pad4(p.length), 0));
