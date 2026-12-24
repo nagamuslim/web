@@ -21,9 +21,34 @@ export async function startTor(P, log) {
   window.WEBTOR_CACHE_BASE = P.get('cache') || DEFAULT_CACHE;
   m.setLogCallback((lvl, tgt, msg) => log('webtor ' + lvl + ': ' + msg));
   const mode = P.get('mode') || 'ws', bridge = P.get('bridge');
-  const opts = bridge ? new m.TorClientOptions(bridge).withBridgeFingerprint(P.get('fp'))
+  let opts = bridge ? new m.TorClientOptions(bridge).withBridgeFingerprint(P.get('fp'))
     : mode === 'webrtc' ? m.TorClientOptions.snowflakeWebRtc()
     : new m.TorClientOptions(SNOWFLAKE_WS).withBridgeFingerprint(SNOWFLAKE_FP);
+  // exit=de,nl  ipv6=prefer|only|off  exitports=80,443,853   (needs webtor=webtor-geo: patch 8)
+  const exit = (P.get('exit') || '').toLowerCase().split(',').filter(Boolean);
+  const ipv6 = P.get('ipv6'), ports = P.get('exitports');
+  if (exit.length || ipv6 || ports) {
+    // fail closed: an old build must not silently ignore a country restriction
+    if (typeof opts.withExitRanges !== 'function') throw new Error('exit=/ipv6=/exitports= need webtor=webtor-geo');
+    if (exit.length) {
+      const parts = await Promise.all(exit.map(async cc => {
+        if (!/^[a-z]{2}$/.test(cc)) throw new Error('bad country code: ' + cc);
+        const r = await fetch(new URL('./geoip/' + cc + '.bin', import.meta.url));
+        if (!r.ok) throw new Error('no GeoIP data for country ' + cc);
+        return new Uint32Array(await r.arrayBuffer());
+      }));
+      const flat = new Uint32Array(parts.reduce((n, a) => n + a.length, 0));
+      parts.reduce((at, a) => (flat.set(a, at), at + a.length), 0);
+      opts = opts.withExitRanges(flat);   // builder methods consume the old object
+    }
+    if (ipv6) {
+      const pref = {prefer: 'ipv6', only: 'ipv6only', off: 'ipv4'}[ipv6];
+      if (!pref) throw new Error('ipv6= must be prefer, only or off');
+      opts = opts.withIpPreference(pref);
+    }
+    // ports the chosen exit's policy must allow
+    opts = opts.withExitPorts(Uint16Array.from((ports || '80,443,853').split(',').map(Number)));
+  }
   log('webtor build ' + dir + ' backend ' + (bridge ? 'bridge ' + bridge : 'snowflake ' + mode));
   const client = await new m.TorClient(opts);
   log('Tor client ready');
