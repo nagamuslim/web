@@ -11,4 +11,5 @@ for line in open(src):
     if len(cc) == 2 and cc.isalpha(): by[cc.lower()] += struct.pack('<II', int(lo), int(hi))
 os.makedirs(out, exist_ok=True)
 for cc, b in by.items(): open(os.path.join(out, cc + '.bin'), 'wb').write(b)
+open(os.path.join(out, 'index.txt'), 'w').write('\n'.join(sorted(by)) + '\n')
 print(len(by), 'countries,', sum(map(len, by.values())), 'bytes ->', out)

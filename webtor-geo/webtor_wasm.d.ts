@@ -61,17 +61,21 @@ export class TorClient {
    */
   isAborted(): boolean;
   /**
+   * One line per exit: "nickname fingerprint ipv4 weight ports80_443 ipv6_443"
+   */
+  listExits(): Promise<any>;
+  relayCount(): Promise<any>;
+  newIdentity(): Promise<any>;
+  /**
    * Make a one-time fetch request (static method)
    */
   static fetchOneTime(snowflake_url: string, url: string, connection_timeout?: number | null, circuit_timeout?: number | null): Promise<any>;
-  /**
-   * Update the circuit
-   */
   updateCircuit(deadline_ms: number): Promise<any>;
   /**
    * Wait for circuit to be ready
    */
   waitForCircuit(): Promise<any>;
+  refreshConsensus(): Promise<any>;
   /**
    * Get circuit relay information
    */
@@ -80,6 +84,11 @@ export class TorClient {
    * Get circuit status
    */
   getCircuitStatus(): Promise<any>;
+  /**
+   * Update the circuit
+   * ranges: flat [start,end,...] or undefined for any country
+   */
+  setExitPreferences(ranges: Uint32Array | null | undefined, ports: Uint16Array, ip_preference: string): Promise<any>;
   /**
    * Get circuit status string
    */
@@ -222,11 +231,16 @@ export interface InitOutput {
   readonly torclient_getCircuitStatusString: (a: number) => any;
   readonly torclient_get_circuit_status_string_rust: (a: number) => any;
   readonly torclient_isAborted: (a: number) => number;
+  readonly torclient_listExits: (a: number) => any;
   readonly torclient_new: (a: number) => any;
+  readonly torclient_newIdentity: (a: number) => any;
   readonly torclient_post: (a: number, b: number, c: number, d: number, e: number) => any;
   readonly torclient_postJson: (a: number, b: number, c: number, d: number, e: number) => any;
   readonly torclient_post_rust: (a: number, b: number, c: number, d: number, e: number) => any;
+  readonly torclient_refreshConsensus: (a: number) => any;
+  readonly torclient_relayCount: (a: number) => any;
   readonly torclient_request: (a: number, b: number, c: number, d: number, e: number, f: any, g: number, h: number, i: number) => any;
+  readonly torclient_setExitPreferences: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
   readonly torclient_updateCircuit: (a: number, b: number) => any;
   readonly torclient_update_circuit_rust: (a: number, b: bigint) => any;
   readonly torclient_waitForCircuit: (a: number) => any;

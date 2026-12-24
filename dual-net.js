@@ -8,14 +8,18 @@
  *                     webtor=<dir>   fetchports=80,...   hostmap=name=host,...
  */
 import {createNetwork, hostFetchNetwork} from './runtime/guest/index.js';
+import {createController, CONTROL_HOST} from './torctl.js';
 
 const SNOWFLAKE_WS = 'wss://snowflake.torproject.net/';
 const SNOWFLAKE_FP = '2B280B23E1107BB62ABFC40DDCC8824814F80A72';
 const DEFAULT_CACHE = 'https://raw.githubusercontent.com/privacy-ethereum/webtor-rs/main/webtor/src/cached';
 
-export async function startTor(P, log) {
-  // webtor=<dir> picks the webtor build directory (default webtor-fix: patches 1-5 + 7, see patches/); put another build next to it to compare
-  const dir = './' + (P.get('webtor') || 'webtor-fix').replace(/[^A-Za-z0-9._-]/g, '') + '/';
+let control;
+export async function startTor(P, logUi) {
+  const ctl = control = createController(P, logUi);
+  const log = m => { ctl.note(m); logUi(m); };
+  // webtor=<dir> picks the webtor build directory (default webtor-geo: patches 1-5 + 7 + 8 + 9; controlled from the guest with torctl, see torctl.js); put another build next to it to compare
+  const dir = './' + (P.get('webtor') || 'webtor-geo').replace(/[^A-Za-z0-9._-]/g, '') + '/';
   const m = await import(dir + 'webtor_wasm.js');
   await m.default();
   window.WEBTOR_CACHE_BASE = P.get('cache') || DEFAULT_CACHE;
@@ -24,33 +28,9 @@ export async function startTor(P, log) {
   let opts = bridge ? new m.TorClientOptions(bridge).withBridgeFingerprint(P.get('fp'))
     : mode === 'webrtc' ? m.TorClientOptions.snowflakeWebRtc()
     : new m.TorClientOptions(SNOWFLAKE_WS).withBridgeFingerprint(SNOWFLAKE_FP);
-  // exit=de,nl  ipv6=prefer|only|off  exitports=80,443,853   (needs webtor=webtor-geo: patch 8)
-  const exit = (P.get('exit') || '').toLowerCase().split(',').filter(Boolean);
-  const ipv6 = P.get('ipv6'), ports = P.get('exitports');
-  if (exit.length || ipv6 || ports) {
-    // fail closed: an old build must not silently ignore a country restriction
-    if (typeof opts.withExitRanges !== 'function') throw new Error('exit=/ipv6=/exitports= need webtor=webtor-geo');
-    if (exit.length) {
-      const parts = await Promise.all(exit.map(async cc => {
-        if (!/^[a-z]{2}$/.test(cc)) throw new Error('bad country code: ' + cc);
-        const r = await fetch(new URL('./geoip/' + cc + '.bin', import.meta.url));
-        if (!r.ok) throw new Error('no GeoIP data for country ' + cc);
-        return new Uint32Array(await r.arrayBuffer());
-      }));
-      const flat = new Uint32Array(parts.reduce((n, a) => n + a.length, 0));
-      parts.reduce((at, a) => (flat.set(a, at), at + a.length), 0);
-      opts = opts.withExitRanges(flat);   // builder methods consume the old object
-    }
-    if (ipv6) {
-      const pref = {prefer: 'ipv6', only: 'ipv6only', off: 'ipv4'}[ipv6];
-      if (!pref) throw new Error('ipv6= must be prefer, only or off');
-      opts = opts.withIpPreference(pref);
-    }
-    // ports the chosen exit's policy must allow
-    opts = opts.withExitPorts(Uint16Array.from((ports || '80,443,853').split(',').map(Number)));
-  }
   log('webtor build ' + dir + ' backend ' + (bridge ? 'bridge ' + bridge : 'snowflake ' + mode));
   const client = await new m.TorClient(opts);
+  await ctl.attach(client);
   log('Tor client ready');
   return client;
 }
@@ -61,6 +41,8 @@ export function makeNetwork(P, log, getTor) {
   const hostmap = new Map((P.get('hostmap') || '').split(',').filter(Boolean).map(kv => { const i = kv.indexOf('='); return [kv.slice(0, i), kv.slice(i + 1)]; }));
 
   async function webtorFetch(request) {
+    // the control API is answered here and must work while Tor is still starting
+    if (new URL(request.url).hostname === CONTROL_HOST) return control ? control.handle(request) : new Response('starting\n', {status: 503});
     const tor = await getTor();
     const method = request.method.toUpperCase();
     const headers = Object.fromEntries(request.headers.entries());
