@@ -8,17 +8,17 @@
  *                     webtor=<dir>   fetchports=80,...   hostmap=name=host,...
  */
 import {createNetwork, hostFetchNetwork} from './runtime/guest/index.js';
-import {createController, CONTROL_HOST} from './torctl.js';
+import {supervise, control, CONTROL_HOST} from './torctl.js';
 
 const SNOWFLAKE_WS = 'wss://snowflake.torproject.net/';
 const SNOWFLAKE_FP = '2B280B23E1107BB62ABFC40DDCC8824814F80A72';
 const DEFAULT_CACHE = 'https://raw.githubusercontent.com/privacy-ethereum/webtor-rs/main/webtor/src/cached';
 
-let control;
-export async function startTor(P, logUi) {
-  const ctl = control = createController(P, logUi);
-  const log = m => { ctl.note(m); logUi(m); };
-  // webtor=<dir> picks the webtor build directory (default webtor-geo: patches 1-5 + 7 + 8 + 9; controlled from the guest with torctl, see torctl.js); put another build next to it to compare
+export async function startTor(P, log) {
+  return supervise(P, log, () => bootTor(P, log));
+}
+
+async function bootTor(P, log) {
   const dir = './' + (P.get('webtor') || 'webtor-geo').replace(/[^A-Za-z0-9._-]/g, '') + '/';
   const m = await import(dir + 'webtor_wasm.js');
   await m.default();
@@ -30,19 +30,20 @@ export async function startTor(P, logUi) {
     : new m.TorClientOptions(SNOWFLAKE_WS).withBridgeFingerprint(SNOWFLAKE_FP);
   log('webtor build ' + dir + ' backend ' + (bridge ? 'bridge ' + bridge : 'snowflake ' + mode));
   const client = await new m.TorClient(opts);
-  await ctl.attach(client);
   log('Tor client ready');
   return client;
 }
 
 /** getTor: () => Promise<TorClient>; resolves once Tor is up (guest connections wait for it). */
 export function makeNetwork(P, log, getTor) {
+  const ui = log, seen = new Map();   // one line per message per 30 s, so DNS retries do not flood the log
+  log = m => { const t = Date.now(); if (t - (seen.get(m) || 0) < 30000) return; if (seen.size > 500) seen.clear(); seen.set(m, t); ui(m); };
   const fetchPorts = new Set((P.has('fetchports') ? P.get('fetchports') : '80').split(',').filter(Boolean).map(Number));
   const hostmap = new Map((P.get('hostmap') || '').split(',').filter(Boolean).map(kv => { const i = kv.indexOf('='); return [kv.slice(0, i), kv.slice(i + 1)]; }));
 
   async function webtorFetch(request) {
     // the control API is answered here and must work while Tor is still starting
-    if (new URL(request.url).hostname === CONTROL_HOST) return control ? control.handle(request) : new Response('starting\n', {status: 503});
+    if (new URL(request.url).hostname === CONTROL_HOST) return control(request);
     const tor = await getTor();
     const method = request.method.toUpperCase();
     const headers = Object.fromEntries(request.headers.entries());

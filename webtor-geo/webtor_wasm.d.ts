@@ -75,7 +75,7 @@ export class TorClient {
    * Wait for circuit to be ready
    */
   waitForCircuit(): Promise<any>;
-  refreshConsensus(): Promise<any>;
+  refreshConsensus(wanted?: Uint32Array | null): Promise<any>;
   /**
    * Get circuit relay information
    */
@@ -162,6 +162,11 @@ export class TorClientOptions {
 }
 
 /**
+ * "stage bytes" of the current directory download
+ */
+export function directoryProgress(): string;
+
+/**
  * Get version information for display in UI
  */
 export function getVersionInfo(): any;
@@ -195,6 +200,7 @@ export interface InitOutput {
   readonly __wbg_jstorstream_free: (a: number, b: number) => void;
   readonly __wbg_torclient_free: (a: number, b: number) => void;
   readonly __wbg_torclientoptions_free: (a: number, b: number) => void;
+  readonly directoryProgress: () => [number, number];
   readonly getVersionInfo: () => any;
   readonly init: () => [number, number];
   readonly jscircuitstatus_creating_circuits: (a: number) => number;
@@ -237,7 +243,7 @@ export interface InitOutput {
   readonly torclient_post: (a: number, b: number, c: number, d: number, e: number) => any;
   readonly torclient_postJson: (a: number, b: number, c: number, d: number, e: number) => any;
   readonly torclient_post_rust: (a: number, b: number, c: number, d: number, e: number) => any;
-  readonly torclient_refreshConsensus: (a: number) => any;
+  readonly torclient_refreshConsensus: (a: number, b: number, c: number) => any;
   readonly torclient_relayCount: (a: number) => any;
   readonly torclient_request: (a: number, b: number, c: number, d: number, e: number, f: any, g: number, h: number, i: number) => any;
   readonly torclient_setExitPreferences: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;

@@ -711,10 +711,13 @@ export class TorClient {
         return ret;
     }
     /**
+     * @param {Uint32Array | null} [wanted]
      * @returns {Promise<any>}
      */
-    refreshConsensus() {
-        const ret = wasm.torclient_refreshConsensus(this.__wbg_ptr);
+    refreshConsensus(wanted) {
+        var ptr0 = isLikeNone(wanted) ? 0 : passArray32ToWasm0(wanted, wasm.__wbindgen_malloc);
+        var len0 = WASM_VECTOR_LEN;
+        const ret = wasm.torclient_refreshConsensus(this.__wbg_ptr, ptr0, len0);
         return ret;
     }
     /**
@@ -1008,6 +1011,23 @@ export class TorClientOptions {
     }
 }
 if (Symbol.dispose) TorClientOptions.prototype[Symbol.dispose] = TorClientOptions.prototype.free;
+
+/**
+ * "stage bytes" of the current directory download
+ * @returns {string}
+ */
+export function directoryProgress() {
+    let deferred1_0;
+    let deferred1_1;
+    try {
+        const ret = wasm.directoryProgress();
+        deferred1_0 = ret[0];
+        deferred1_1 = ret[1];
+        return getStringFromWasm0(ret[0], ret[1]);
+    } finally {
+        wasm.__wbindgen_free(deferred1_0, deferred1_1, 1);
+    }
+}
 
 /**
  * Get version information for display in UI
