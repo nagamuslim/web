@@ -31,6 +31,9 @@ if (!window.crossOriginIsolated && window.isSecureContext && navigator.serviceWo
   nav{display:flex;gap:2px;overflow-x:auto;background:var(--panel);border-bottom:1px solid var(--line);padding:0 6px;scrollbar-width:none}
   nav button{border:0;border-bottom:3px solid transparent;border-radius:0;background:none;padding:9px 12px;white-space:nowrap;color:var(--dim)}
   nav button.on{color:var(--fg);border-bottom-color:var(--acc);background:none}
+  nav button[hidden]{display:none}
+  nav button:disabled{opacity:.35;cursor:default}
+  nav .x{display:inline-block;margin:-6px -8px -6px 4px;padding:6px 8px;color:var(--dim)}
   #menu{background:var(--panel);border-bottom:1px solid var(--line);padding:8px;display:flex;flex-wrap:wrap;gap:6px}
   #menu[hidden]{display:none}
   main{position:relative;flex:1;min-height:0;background:#000}
@@ -49,7 +52,7 @@ if (!window.crossOriginIsolated && window.isSecureContext && navigator.serviceWo
   #toast{position:fixed;left:50%;bottom:70px;transform:translateX(-50%);background:#1f6feb;color:#fff;padding:8px 14px;border-radius:8px;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none}
   #toast.on{opacity:1}
   @media (pointer:coarse){#keys{display:flex}}
-  @media (pointer:coarse) and (max-width:700px){#btn-copy,#btn-keys{display:none}}   /* touch: the bottom keys bar has Copy and is always shown */
+  @media (pointer:coarse) and (max-width:700px){#btn-keys{display:none}}   /* touch: the bottom keys bar is always shown */
   @media (max-width:520px){header{gap:5px;padding:5px 6px}header b{display:none}header button{padding:6px 8px}.badge{font-size:11px;padding:2px 6px}}
   .dots{display:inline-flex;gap:4px;align-items:center}
   .dot{display:inline-flex;align-items:center;height:16px;border:1px solid currentColor;border-radius:9px;padding:0 3px;font-size:11px;line-height:14px;overflow:hidden;white-space:nowrap;cursor:default;transition:padding .12s,gap .12s}
@@ -323,7 +326,7 @@ if (!window.crossOriginIsolated && window.isSecureContext && navigator.serviceWo
 <script type="importmap">{"imports":{"@lowland/bytes":"./runtime/bytes/index.js","@lowland/kernel":"./runtime/dist/index.js","@lowland/kernel/plugin":"./runtime/dist/plugin.js"}}</script>
 <script type="module">
 /* URL parameters:
-   terms=3                         number of terminals/tabs (1..8); each is its own virtio console (/dev/hvcN) with its own shell
+   terms=3                         number of terminals/tabs open at boot (1..7; + and x change it later); each is its own virtio console (/dev/hvcN) with its own shell
    base=/x.cpio.xz                 override the base image (default ./initramfs-systemd3.cpio.xz)
    with=python,/my.cpio            add overlays (names: base netcfg netcfg-adguard netcfg-dot repo terms testfixtures pyshim python, or /path.cpio); later ones win on the same file
    without=netcfg-adguard&with=netcfg   back to the plain synthetic-DNS config (exit resolves names, no third-party DNS)
@@ -347,7 +350,8 @@ import {startTor, makeNetwork} from './dual-net.js';
 
 const P = new URLSearchParams(location.search);
 const KCON = P.get('kernel') !== 'term';       // default: the kernel gets its own console (hvc0, shown in Debug > Kernel), shells run on hvc1.. = consoles 2,3,4; kernel=term restores the old layout
-const N = Math.max(1, Math.min(KCON ? 7 : 8, parseInt(P.get('terms') || '3', 10) || 3));
+const OPEN = Math.max(1, Math.min(KCON ? 7 : 8, parseInt(P.get('terms') || '3', 10) || 3));   // tabs open at boot
+const N = KCON ? 7 : OPEN;      // consoles cannot be added after boot, so all 7 are created now; + and x only open and close tabs
 const $ = id => document.getElementById(id), enc = new TextEncoder();
 const T0 = Date.now();
 
@@ -383,8 +387,13 @@ for (let i = 0; i < N; i++) {
     return true;
   });
   term.onResize(({cols, rows}) => { try { t.con.resize(cols, rows); } catch {} });
+  t.open = i < OPEN;
   terms.push(t);
 }
+// hvc0 input is the control channel: "start N" / "stop N" for the term-control service in the guest (nobody types on the kernel console)
+let ctlIn;
+const ctlStream = new ReadableStream({start(c) { ctlIn = c; }});
+const control = (cmd, i) => ctlIn.enqueue(enc.encode(cmd + ' ' + (i + 1) + '\n'));
 $('panes').append(netlog);
 
 let ctrl = false;
@@ -442,8 +451,30 @@ function show(i) {
 }
 for (let i = 0; i <= N; i++) {
   const b = document.createElement('button'); b.textContent = i < N ? 'Terminal ' + (i + 1) : 'Network log';
-  b.onclick = () => show(i); $('tabs').append(b); tabs.push(b);
+  b.onclick = () => show(i);
+  if (KCON && i < N) {
+    const x = document.createElement('span'); x.className = 'x'; x.textContent = '×'; x.title = 'Close terminal ' + (i + 1);
+    x.onclick = e => { e.stopPropagation(); closeTerm(i); }; b.append(x);
+  }
+  if (i < N) b.hidden = !terms[i].open;
+  $('tabs').append(b); tabs.push(b);
 }
+const plus = document.createElement('button'); plus.textContent = '+'; plus.title = 'New terminal';
+plus.onclick = () => openTerm();
+if (KCON) $('tabs').insertBefore(plus, tabs[N]);
+function updatePlus() { plus.disabled = terms.every(t => t.open); }
+function openTerm() {
+  const i = terms.findIndex(t => !t.open); if (i < 0) return;
+  const t = terms[i]; t.open = true; t.out = ''; t.term.reset();
+  tabs[i].hidden = false; control('start', i); updatePlus(); show(i);
+}
+function closeTerm(i) {
+  if (terms.filter(t => t.open).length < 2) return toast('The last terminal cannot be closed');
+  if (!confirm('Close Terminal ' + (i + 1) + '? Programs running in it are stopped.')) return;
+  terms[i].open = false; tabs[i].hidden = true; control('stop', i); updatePlus();
+  if (active === i) { let j = i; while (j >= 0 && !terms[j].open) j--; show(j >= 0 ? j : terms.findIndex(t => t.open)); }
+}
+updatePlus();
 function fitAll() { for (const t of terms) { try { t.fit.fit(); } catch {} } }
 let fitTimer; new ResizeObserver(() => { clearTimeout(fitTimer); fitTimer = setTimeout(fitAll, 60); }).observe($('panes'));
 const vv = window.visualViewport;
@@ -451,9 +482,9 @@ const setVh = () => document.documentElement.style.setProperty('--vh', (vv ? vv.
 vv?.addEventListener('resize', setVh); setVh();
 
 /* ---------- extra keys (phones have no Esc/Tab/Ctrl/arrows) ---------- */
-const KEYS = [['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['Clear', 'clear'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
+const KEYS = [['Paste', 'paste'], ['Esc', '\x1b'], ['Tab', '\t'], ['Ctrl', 'ctrl'], ['Clear', 'clear'], ['↑', '\x1b[A'], ['↓', '\x1b[B'], ['←', '\x1b[D'], ['→', '\x1b[C'],
   ['PgUp', '\x1b[5~'], ['PgDn', '\x1b[6~'], ['Home', '\x1b[H'], ['End', '\x1b[F'],
-  ['|', '|'], ['/', '/'], ['-', '-'], ['~', '~'], ['^C', '\x03'], ['^D', '\x04'], ['^L', '\x0c'], ['Paste', 'paste']];
+  ['|', '|'], ['/', '/'], ['-', '-'], ['~', '~'], ['^C', '\x03'], ['^D', '\x04'], ['^L', '\x0c']];
 for (const [label, seq] of KEYS) {
   const b = document.createElement('button'); b.textContent = label;
   if (seq === 'ctrl') b.dataset.k = 'ctrl';
@@ -480,7 +511,10 @@ const TESTS = [
   ['Network', "networkctl --no-pager status eth0 | head -12"],
   ['curl https', "curl -sS -o /dev/null -w 'tls verify=%{ssl_verify_result} http=%{http_code} ip=%{remote_ip}\\n' https://pypi.org/simple/six/"],
   ['git clone', "git clone --depth 1 https://github.com/alpinelinux/apk-tools /tmp/apk-tools && git --no-pager -C /tmp/apk-tools log --oneline -1"],
+  ['ensurepip', "python3 -m ensurepip --default-pip --upgrade"],
   ['pip install', "pip install --no-cache-dir --root-user-action=ignore --disable-pip-version-check six requests && python3 -c 'import requests;print(requests.get(\"https://pypi.org/simple/six/\").status_code)'"],
+  ['install yt-dlp', "pip install --root-user-action=ignore --disable-pip-version-check --no-cache-dir yt-dlp"],
+  ['yt-dlp formats', 'yt-dlp --list-formats "https://youtu.be/akirziOZC2w"'],
   ['apk add', "apk --no-cache --allow-untrusted --repositories-file /dev/null -X https://assets.low.land/apk/wasm32/Packages.adb add zstd && zstd --version"],
 ];
 for (const [label, cmd] of TESTS) {
@@ -522,7 +556,6 @@ $('cp-close').onclick = () => { $('copyview').hidden = true; if (active < N) ter
 $('cp-all').onclick = () => copyText($('copytext').value);
 $('cp-last').onclick = () => copyText($('copytext').value.split('\n').slice(-100).join('\n'));
 $('cp-sel').onclick = () => { const ta = $('copytext'); const t = ta.value.slice(ta.selectionStart, ta.selectionEnd); if (t) copyText(t); else toast('Nothing selected: long-press the text first'); };
-{ const b = document.createElement('button'); b.textContent = 'Copy'; b.addEventListener('pointerdown', e => e.preventDefault()); b.onclick = openCopy; $('keys').prepend(b); }
 
 /* ---------- initramfs overlays: named, so each can be swapped or dropped ---------- */
 const OVERLAYS = {
@@ -605,6 +638,7 @@ async function boot() {
   }});
   const args = P.get('verbose') ? ['systemd.log_level=info', 'systemd.log_target=console', 'systemd.show_status=0']
                                 : [...(kernelToTerm ? ['quiet'] : []), 'systemd.log_level=warning', 'systemd.show_status=0'];     // no 'quiet' when the kernel log has its own panel
+  if (KCON) args.push('lowland.terms=' + OPEN);     // start on request: shells 1..OPEN now, the rest when + is pressed
   const hc = navigator.hardwareConcurrency || 1, reqCpus = parseInt(P.get('cpus'), 10);
   const ncpus = Math.max(1, Math.min(reqCpus > 0 ? reqCpus : hc, 64));      // default: all host threads; ?cpus=N overrides (?cpus=1 = single CPU); kernel NR_CPUS=64
   log('vCPUs: ' + ncpus + (reqCpus > 0 ? ' (from ?cpus=)' : ' (default: all host threads)') + ', host reports ' + hc);
@@ -622,13 +656,13 @@ async function boot() {
   }
   const machine = await bootMachine({cpus: ncpus, args, initcpio,
     plugins: [bootConsole(bootOut),
-              ...(KCON ? [consoleDevice(null, new WritableStream({write(chunk) { dbg.kernelWrite(kdec2.decode(chunk, {stream: true})); }}))] : []),   // hvc0: kernel + systemd console, output only
+              ...(KCON ? [consoleDevice(ctlStream, new WritableStream({write(chunk) { dbg.kernelWrite(kdec2.decode(chunk, {stream: true})); }}))] : []),   // hvc0: kernel + systemd console output; input = tab control
               ...terms.map(t => t.con), entropyDevice(), attachment, ...extraNics, fileSystemDevice(share.fs, {tag: 'host', cache: false})]});
   badge('badge', 'running', 'ok'); window.__t.booted = true; dbg.stage('bootMachine resolved: kernel running');
   machine.closed.then(() => { badge('badge', 'stopped', 'bad'); msg('\n[machine stopped]\n'); },
                       async e => { badge('badge', 'crashed', 'bad'); if (dbg.settle) await dbg.settle(); msg('\n[machine crashed: ' + (e && e.message || e) + ']\n[' + dbg.crashInfo() + ']\n'); log('machine crashed: ' + (e && e.stack || e) + '\n' + dbg.crashInfo()); });
 }
-window.__t = {N, term: i => terms[i].term, booted: false, out: i => terms[i].out, type: (i, s) => sendKeys(i, s), log: () => logLines.slice(), active: () => active};
+window.__t = {N, add: openTerm, close: closeTerm, term: i => terms[i].term, booted: false, out: i => terms[i].out, type: (i, s) => sendKeys(i, s), log: () => logLines.slice(), active: () => active};
 window.addEventListener('error', e => log('error: ' + e.message));
 window.addEventListener('unhandledrejection', e => log('unhandled: ' + (e.reason && e.reason.message || e.reason)));
 if (!window.crossOriginIsolated) { msg('Error: page is not cross-origin isolated (serve with COOP/COEP headers).\n'); badge('badge', 'not isolated', 'bad'); }
