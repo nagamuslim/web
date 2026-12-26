@@ -27,13 +27,30 @@ const lines = [];                                     // survives restarts
 const note = m => { lines.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (lines.length > 400) lines.shift(); };
 const stats = {restarts: 0, reason: '-', since: 0};
 let current = null;
-let badRuns = 0;                                      // restarts since a connection last worked, for backoff                                   // the live supervisor
+let badRuns = 0;
+let lastConsensus = 0;                                // size of the last complete consensus, for a percentage estimate                                      // restarts since a connection last worked, for backoff                                   // the live supervisor
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (promise, ms, what) => new Promise((ok, bad) => {
   const t = setTimeout(() => bad(new Error(what + ' timed out after ' + ms / 1000 + ' s')), ms);
   promise.then(v => { clearTimeout(t); ok(v); }, e => { clearTimeout(t); bad(e); });
 });
 const msg = e => String((e && e.message) || e);
+
+/** 999 B, 1.0 KB, 3.1 MB ... : moves to the next unit once the number would need 4 digits */
+export function size(n) {
+  let i = 0;
+  while (n >= 999.5 && i < 3) { n /= 1024; i++; }
+  return (i && n < 99.95 ? n.toFixed(1) : Math.round(n)) + ' ' + ['B', 'KB', 'MB', 'GB'][i];
+}
+export function describe(raw, lastConsensus) {
+  const [stage, ...rest] = String(raw).split('|'), [bytes, total, done, batches, retries] = rest.map(Number);
+  let out = stage;
+  if (stage === 'consensus') {
+    const want = total || lastConsensus || 0, about = total ? '' : '~';
+    out += want ? ` ${about}${Math.min(99, Math.floor(bytes * 100 / want))}%  ${size(bytes)} / ${about}${size(want)}` : ` ${size(bytes)} (total size not known)`;
+  } else if (stage === 'relay-details' && batches) out += ` ${Math.floor(done * 100 / batches)}% (${done}/${batches} batches)  ${size(bytes)}`;
+  return out + (retries ? `  retries: ${retries}` : '');
+}
 
 export const control = request => current ? current.handle(request) : Promise.resolve(new Response('starting\n', {status: 503}));
 
@@ -140,10 +157,15 @@ export async function supervise(P, logUi, boot) {
     return refreshing ||= (async () => {
       note('targeted directory download (' + why + ')'); dir = 'downloading';
       try {
-        const n = await within(client.refreshConsensus(await wantedRanges()), 300e3, 'directory download');
+        const wanted = await wantedRanges(), watch = setInterval(() => {
+          try { const [stage, bytes] = progress().split('|'); if (stage === 'consensus') seen = +bytes; else if (seen) lastConsensus = seen; } catch {}
+        }, 250);
+        let seen = 0, n;
+        try { n = await within(client.refreshConsensus(wanted), 600e3, 'directory download'); }
+        finally { clearInterval(watch); }
         if (mine !== gen) return false;
         await apply(client); dir = 'targeted list loaded ' + new Date().toISOString().slice(11, 19) + ' UTC'; note('directory: ' + n + ' relays'); return true;
-      } catch (e) { if (mine === gen) { dir = 'download failed, previous list kept'; note('directory failed: ' + msg(e)); } return false; }
+      } catch (e) { if (mine === gen) { dir = 'download failed (' + msg(e) + '), previous list kept'; note('directory failed: ' + msg(e)); } return false; }
       finally { if (mine === gen) refreshing = null; }
     })();
   }
@@ -224,8 +246,8 @@ export async function supervise(P, logUi, boot) {
 
   const text = (body, status = 200) => new Response(body.endsWith('\n') ? body : body + '\n', {status, headers: {'content-type': 'text/plain; charset=utf-8'}});
   const status = () => {
-    let stage = '-', bytes = 0;
-    try { [stage, bytes] = progress().split(' '); } catch {}
+    let now = '';
+    try { now = describe(progress(), lastConsensus); } catch {}
     return `tor: ${state === 'up' && !verified ? 'started, connection not confirmed yet' : state}${state === 'up' ? ' for ' + Math.round((Date.now() - stats.since) / 1000) + ' s' : ''}
 restarts: ${stats.restarts}  (last reason: ${stats.reason})
 failing connections in a row: ${streak}
@@ -233,7 +255,7 @@ relays loaded: ${relays}
 wanted exit: ${conf.exit || 'any'}
 exit group in use: ${active}
 ipv6: ${conf.ipv6}  ports: ${conf.ports}
-directory: ${dir}${refreshing ? '  [' + stage + ', ' + Math.round(bytes / 1024) + ' KiB]' : ''}`;
+directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
   };
   async function handle(request) {
     const url = new URL(request.url), path = url.pathname, post = request.method === 'POST';
