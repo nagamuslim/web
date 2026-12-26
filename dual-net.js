@@ -15,15 +15,21 @@ const SNOWFLAKE_FP = '2B280B23E1107BB62ABFC40DDCC8824814F80A72';
 const DEFAULT_CACHE = 'https://raw.githubusercontent.com/privacy-ethereum/webtor-rs/main/webtor/src/cached';
 
 export async function startTor(P, log) {
-  return supervise(P, log, () => bootTor(P, log));
+  return supervise(P, log, torLog => bootTor(P, torLog));
 }
 
+const initialised = new WeakSet();
 async function bootTor(P, log) {
   const dir = './' + (P.get('webtor') || 'webtor-geo').replace(/[^A-Za-z0-9._-]/g, '') + '/';
   const m = await import(dir + 'webtor_wasm.js');
   await m.default();
   window.WEBTOR_CACHE_BASE = P.get('cache') || DEFAULT_CACHE;
-  m.setLogCallback((lvl, tgt, msg) => log('webtor ' + lvl + ': ' + msg));
+  // warnings and errors always; per-packet INFO lines only with ?torlog=debug, or they bury everything else
+  const verbose = P.get('torlog') === 'debug', noise = /poll_(read|write)|^(Turbo|SMUX|KCP)\b|Opening raw (Tor )?stream/i;
+  m.setLogCallback((lvl, tgt, msg) => { if (verbose || lvl !== 'INFO' || !noise.test(msg)) log('webtor ' + lvl + ': ' + msg); });
+  // without init() webtor's internal messages go nowhere; calling it twice would panic
+  if (!initialised.has(m.init)) { initialised.add(m.init); m.init(); }
+  m.setDebugEnabled(P.get('torlog') === 'debug');
   const mode = P.get('mode') || 'ws', bridge = P.get('bridge');
   let opts = bridge ? new m.TorClientOptions(bridge).withBridgeFingerprint(P.get('fp'))
     : mode === 'webrtc' ? m.TorClientOptions.snowflakeWebRtc()

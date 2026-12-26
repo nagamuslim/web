@@ -24,7 +24,7 @@ esac
 
 
 const lines = [];                                     // survives restarts
-const note = m => { lines.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (lines.length > 400) lines.shift(); };
+const note = m => { lines.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (lines.length > 1500) lines.shift(); };
 const stats = {restarts: 0, reason: '-', since: 0};
 let current = null;
 let badRuns = 0;
@@ -178,7 +178,7 @@ export async function supervise(P, logUi, boot) {
     for (let wait = 5e3; !closed && mine === gen; wait = Math.min(wait * 2, 12e4)) {
       let client = null;
       try {
-        client = await within(boot(), 120e3, 'bootstrap');
+        client = await within(boot(log), 120e3, 'bootstrap');
         if (closed || mine !== gen) { discard(client); return; }
         await apply(client);
         tor = client; state = 'up'; verified = false; lastDownload = 0; stats.since = Date.now(); streak = probeFails = 0; log('Tor client started');
