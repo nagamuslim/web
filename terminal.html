@@ -585,6 +585,8 @@ function initramfsList() {
 
 /* ---------- boot ---------- */
 let torP = null, torGen = 0, torRestarting = false;       // torP is re-pointed by the "Tor ↻" button; the network layer reads it lazily via () => torP
+// torctl.js restarts Tor by itself; show that in the top bar too
+window.addEventListener('torctl-state', e => badge('badge2', e.detail.text, e.detail.level));
 function beginTor() {
   const gen = ++torGen;
   const p = startTor(P, log).then(c => { if (gen === torGen) badge('badge2', 'Tor: ready', 'ok'); return c; },

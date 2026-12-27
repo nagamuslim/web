@@ -8,14 +8,31 @@ const SCRIPT = `#!/bin/sh
 U=\${TORCTL_URL:-http://${CONTROL_HOST}}
 get() { if command -v curl >/dev/null; then curl -sS "$U$1"; else wget -qO- "$U$1"; fi; }
 post() { if command -v curl >/dev/null; then curl -sS -H 'X-Torctl: 1' --data-binary "$2" "$U$1"; else wget -qO- --header 'X-Torctl: 1' --post-data "$2" "$U$1"; fi; }
+dl() { if command -v curl >/dev/null; then curl -sSf -m 600 -o "$2" "$1"; else wget -q -T 120 -O "$2" "$1"; fi; }
+put() { if command -v curl >/dev/null; then curl -sS -H 'X-Torctl: 1' -H 'Expect:' --data-binary "@$2" "$U/v1/upload/$1"; else wget -qO- --header 'X-Torctl: 1' --post-file "$2" "$U/v1/upload/$1"; fi; }
 case "$1" in
   status|log|torrc) get "/v1/$1" ;;
   exitnodes) get "/v1/exits?cc=$2" ;;
   set) post "/v1/set/$2" "$3" ;;
   newnym|refresh|restart) post "/v1/$1" 1 ;;
+  upload)
+    [ -f "$2" ] || { echo 'torctl upload <consensus-file> [details-file]'; exit 1; }
+    put consensus "$2"; [ -n "$3" ] && put details "$3"; post /v1/load 1 ;;
+  fetch)                       # relay index from CollecTor (Tor's public archive); the page checks its signatures
+    d=\${TORCTL_COLLECTOR:-https://collector.torproject.org/recent/relay-descriptors/microdescs/consensus-microdesc}
+    t=$(mktemp -d) || exit 1
+    echo 'finding the newest relay index...'
+    dl "$d/" "$t/list" || { echo 'download failed'; rm -rf "$t"; exit 1; }
+    f=$(grep -o '[0-9-]*-consensus-microdesc' "$t/list" | sort -u | tail -n 1)
+    [ -n "$f" ] || { echo 'no file found in the listing'; rm -rf "$t"; exit 1; }
+    echo "downloading $f (about 3 MB)"
+    dl "$d/$f" "$t/consensus" || { echo 'download failed, try again'; rm -rf "$t"; exit 1; }
+    put consensus "$t/consensus"; post /v1/load 1; rm -rf "$t" ;;
   watch) while :; do get /v1/status; echo; sleep 3; done ;;
   edit) f=$(mktemp) && get /v1/torrc > "$f" && \${EDITOR:-vi} "$f" && post /v1/torrc "$(cat "$f")"; rm -f "$f" ;;
   *) echo 'torctl status | watch | restart | newnym | refresh | exitnodes [cc] | log | torrc | edit
+torctl fetch                       (get the relay index with this guest, then load it)
+torctl upload CONSENSUS [DETAILS]  (load files you already have)
 torctl set exit id,sg/de/any   (groups tried left to right; "any" = no restriction)
 torctl set ipv6 auto|prefer|only|off
 torctl set ports 80,443,853' ;;
@@ -29,6 +46,8 @@ const stats = {restarts: 0, reason: '-', since: 0};
 let current = null;
 let badRuns = 0;
 let lastConsensus = 0;                                // size of the last complete consensus, for a percentage estimate                                      // restarts since a connection last worked, for backoff                                   // the live supervisor
+const announce = (text, level) => globalThis.dispatchEvent?.(new CustomEvent('torctl-state', {detail: {text, level}}));
+const uploads = {};
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const within = (promise, ms, what) => new Promise((ok, bad) => {
   const t = setTimeout(() => bad(new Error(what + ' timed out after ' + ms / 1000 + ' s')), ms);
@@ -151,7 +170,7 @@ export async function supervise(P, logUi, boot) {
     note('exit group in use: ' + (chosen || 'NONE (no matching exit, connections are refused)'));
   }
 
-  function refresh(why) {
+  function refresh(why, supplied) {
     const client = tor, mine = gen;
     if (!client || !supported(client)) return Promise.resolve(false);
     return refreshing ||= (async () => {
@@ -161,7 +180,7 @@ export async function supervise(P, logUi, boot) {
           try { const [stage, bytes] = progress().split('|'); if (stage === 'consensus') seen = +bytes; else if (seen) lastConsensus = seen; } catch {}
         }, 250);
         let seen = 0, n;
-        try { n = await within(client.refreshConsensus(wanted), 600e3, 'directory download'); }
+        try { n = await within(supplied ? client.loadDirectory(supplied.consensus, supplied.details, wanted) : client.refreshConsensus(wanted), 600e3, 'directory download'); }
         finally { clearInterval(watch); }
         if (mine !== gen) return false;
         await apply(client); dir = 'targeted list loaded ' + new Date().toISOString().slice(11, 19) + ' UTC'; note('directory: ' + n + ' relays'); return true;
@@ -181,7 +200,7 @@ export async function supervise(P, logUi, boot) {
         client = await within(boot(log), 120e3, 'bootstrap');
         if (closed || mine !== gen) { discard(client); return; }
         await apply(client);
-        tor = client; state = 'up'; verified = false; lastDownload = 0; stats.since = Date.now(); streak = probeFails = 0; log('Tor client started');
+        tor = client; state = 'up'; verified = false; lastDownload = 0; stats.since = Date.now(); streak = probeFails = 0; log('Tor client started'); announce('Tor: ready' + (stats.restarts ? ' (restarts: ' + stats.restarts + ')' : ''), 'ok');
         setTimeout(probe, 100);
         if (active === 'none') { lastDownload = Date.now(); if (!await refresh('no exit in the wanted country in the cached list')) probeFails = 1; }
         else if (P.get('refresh') === '1') refresh('refresh=1');
@@ -196,6 +215,7 @@ export async function supervise(P, logUi, boot) {
   function restart(reason) {
     if (closed || restarting) return;
     restarting = true; stats.restarts++; stats.reason = reason; log('restarting Tor (#' + stats.restarts + '): ' + reason);
+    announce('Tor: restarting #' + stats.restarts, 'warn');
     const old = tor; tor = null; state = 'restarting'; refreshing = null; dir = 'cached list';
     discard(old);
     const delay = reason === 'requested' ? 0 : Math.min(badRuns++ ? 5e3 * 2 ** (badRuns - 2) : 0, 12e4);
@@ -204,7 +224,7 @@ export async function supervise(P, logUi, boot) {
   }
 
   async function probe() {
-    if (probing || !tor || restarting || refreshing) return;
+    if (probing || !tor || restarting || (refreshing && active === 'none')) return;
     probing = true;
     if (active === 'none') {                            // wanted country not loaded: keep trying, restart if downloads fail
       try {
@@ -223,7 +243,7 @@ export async function supervise(P, logUi, boot) {
       if (client === tor) {
         probeFails++; note('health probe failed (' + probeFails + '): ' + msg(e));
         if (probeFails === 1) within(client.newIdentity?.() || Promise.resolve(), 10e3, 'new identity').catch(() => {});
-        else restart('no connection through Tor: ' + msg(e));
+        else if (!refreshing || probeFails >= 4) restart('no connection through Tor: ' + msg(e));
       }
     } finally { probing = false; }
   }
@@ -278,6 +298,19 @@ directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
         return text(tor ? 'ok, exit group in use: ' + active : 'saved, applies when Tor is up');
       }
       if (!tor || !supported(tor)) return text('Tor is ' + state + ' (or this webtor build has no control support)', 503);
+      if (post && /^\/v1\/upload\/(consensus|details)$/.test(path)) {
+        const body = await request.text(), name = path.split('/').pop();
+        if (!body || body.length > 4e7) return text('empty or too large', 400);
+        uploads[name] = body; return text('received ' + name + ': ' + size(body.length));
+      }
+      if (path === '/v1/load' && post) {
+        if (!uploads.consensus) return text('upload a consensus first', 400);
+        if (refreshing) return text('a download is already running, try: torctl restart', 409);
+        const supplied = {consensus: uploads.consensus, details: uploads.details};
+        delete uploads.consensus; delete uploads.details;
+        const ok = await within(refresh('uploaded files', supplied), 100e3, 'loading').catch(() => null);
+        return text(ok === null ? 'still loading, see: torctl status' : ok ? 'loaded and verified, ' + relays + ' relays, exit group in use: ' + active : dir, ok === false ? 400 : 200);
+      }
       if (path === '/v1/newnym' && post) { await within(tor.newIdentity(), 20e3, 'new identity'); return text('ok, new circuits from now on'); }
       if (path === '/v1/refresh' && post) { refresh('requested'); return text('download started, see: torctl status'); }
       if (path === '/v1/exits') {

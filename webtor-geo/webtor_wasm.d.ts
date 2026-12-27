@@ -70,6 +70,10 @@ export class TorClient {
    * Make a one-time fetch request (static method)
    */
   static fetchOneTime(snowflake_url: string, url: string, connection_timeout?: number | null, circuit_timeout?: number | null): Promise<any>;
+  /**
+   * Load a relay list the user provides. The consensus signatures are verified.
+   */
+  loadDirectory(consensus?: string | null, details?: string | null, wanted?: Uint32Array | null): Promise<any>;
   updateCircuit(deadline_ms: number): Promise<any>;
   /**
    * Wait for circuit to be ready
@@ -242,6 +246,7 @@ export interface InitOutput {
   readonly torclient_get_circuit_status_string_rust: (a: number) => any;
   readonly torclient_isAborted: (a: number) => number;
   readonly torclient_listExits: (a: number) => any;
+  readonly torclient_loadDirectory: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
   readonly torclient_new: (a: number) => any;
   readonly torclient_newIdentity: (a: number) => any;
   readonly torclient_post: (a: number, b: number, c: number, d: number, e: number) => any;
