@@ -8,8 +8,30 @@ const SCRIPT = `#!/bin/sh
 U=\${TORCTL_URL:-http://${CONTROL_HOST}}
 get() { if command -v curl >/dev/null; then curl -sS "$U$1"; else wget -qO- "$U$1"; fi; }
 post() { if command -v curl >/dev/null; then curl -sS -H 'X-Torctl: 1' --data-binary "$2" "$U$1"; else wget -qO- --header 'X-Torctl: 1' --post-data "$2" "$U$1"; fi; }
-dl() { if command -v curl >/dev/null; then curl -sSf -m 600 -o "$2" "$1"; else wget -q -T 120 -O "$2" "$1"; fi; }
-put() { if command -v curl >/dev/null; then curl -sS -H 'X-Torctl: 1' -H 'Expect:' --data-binary "@$2" "$U/v1/upload/$1"; else wget -qO- --header 'X-Torctl: 1' --post-file "$2" "$U/v1/upload/$1"; fi; }
+# some guest curl builds do not look in /etc/ssl/cert.pem by themselves
+[ -f /etc/ssl/cert.pem ] && export CURL_CA_BUNDLE="\${CURL_CA_BUNDLE:-/etc/ssl/cert.pem}"
+dl() { if command -v curl >/dev/null; then curl -sSf --compressed -m 600 -o "$2" "$1"; else wget -q -T 120 -O "$2" "$1"; fi; }
+# large file: show a progress meter, ask for compression, give up on a stall and try again
+big() {
+  command -v curl >/dev/null || { wget -T 60 -O "$2" "$1"; return; }
+  for try in 1 2 3; do
+    curl -f --compressed --speed-limit 1000 --speed-time 45 -m 600 -o "$2" "$1" && return 0
+    echo "try $try failed, using new circuits"; post /v1/newnym 1 >/dev/null; sleep 3
+  done
+  return 1
+}
+# upload in 256 KB pieces: each has its own time limit and retry, and you can see it moving
+send() { if command -v curl >/dev/null; then curl -sSf -m 60 -H 'X-Torctl: 1' -H 'Expect:' --data-binary "@$2" "$U$1" >/dev/null; else wget -q -T 60 -O /dev/null --header 'X-Torctl: 1' --post-file "$2" "$U$1"; fi; }
+put() {
+  size=262144; total=$(( ($(wc -c < "$2") + size - 1) / size )); i=0; piece=$(mktemp)
+  while [ $i -lt $total ]; do
+    dd if="$2" of="$piece" bs=$size skip=$i count=1 2>/dev/null
+    printf '\\r  uploading %s: %s/%s ' "$1" $((i + 1)) $total
+    send "/v1/upload/$1?part=$i&of=$total" "$piece" || send "/v1/upload/$1?part=$i&of=$total" "$piece" || { echo "failed at piece $((i + 1))"; rm -f "$piece"; return 1; }
+    i=$((i + 1))
+  done
+  echo 'done'; rm -f "$piece"
+}
 case "$1" in
   status|log|torrc) get "/v1/$1" ;;
   exitnodes) get "/v1/exits?cc=$2" ;;
@@ -17,7 +39,8 @@ case "$1" in
   newnym|refresh|restart) post "/v1/$1" 1 ;;
   upload)
     [ -f "$2" ] || { echo 'torctl upload <consensus-file> [details-file]'; exit 1; }
-    put consensus "$2"; [ -n "$3" ] && put details "$3"; post /v1/load 1 ;;
+    put consensus "$2" || exit 1; if [ -n "$3" ]; then put details "$3" || exit 1; fi
+    echo 'checking signatures and loading...'; post /v1/load 1 ;;
   fetch)                       # relay index from CollecTor (Tor's public archive); the page checks its signatures
     d=\${TORCTL_COLLECTOR:-https://collector.torproject.org/recent/relay-descriptors/microdescs/consensus-microdesc}
     t=$(mktemp -d) || exit 1
@@ -26,8 +49,8 @@ case "$1" in
     f=$(grep -o '[0-9-]*-consensus-microdesc' "$t/list" | sort -u | tail -n 1)
     [ -n "$f" ] || { echo 'no file found in the listing'; rm -rf "$t"; exit 1; }
     echo "downloading $f (about 3 MB)"
-    dl "$d/$f" "$t/consensus" || { echo 'download failed, try again'; rm -rf "$t"; exit 1; }
-    put consensus "$t/consensus"; post /v1/load 1; rm -rf "$t" ;;
+    big "$d/$f" "$t/consensus" || { echo 'download failed, try again'; rm -rf "$t"; exit 1; }
+    put consensus "$t/consensus" && { echo 'checking signatures and loading...'; post /v1/load 1; }; rm -rf "$t" ;;
   watch) while :; do get /v1/status; echo; sleep 3; done ;;
   edit) f=$(mktemp) && get /v1/torrc > "$f" && \${EDITOR:-vi} "$f" && post /v1/torrc "$(cat "$f")"; rm -f "$f" ;;
   *) echo 'torctl status | watch | restart | newnym | refresh | exitnodes [cc] | log | torrc | edit
@@ -299,14 +322,27 @@ directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
       }
       if (!tor || !supported(tor)) return text('Tor is ' + state + ' (or this webtor build has no control support)', 503);
       if (post && /^\/v1\/upload\/(consensus|details)$/.test(path)) {
-        const body = await request.text(), name = path.split('/').pop();
-        if (!body || body.length > 4e7) return text('empty or too large', 400);
-        uploads[name] = body; return text('received ' + name + ': ' + size(body.length));
+        const name = path.split('/').pop(), bytes = new Uint8Array(await request.arrayBuffer());
+        const part = +(url.searchParams.get('part') || 0), of = +(url.searchParams.get('of') || 1);
+        if (!bytes.length || !(of >= 1 && of <= 200 && part >= 0 && part < of)) return text('empty or bad piece', 400);
+        if (part === 0 || uploads[name]?.length !== of) uploads[name] = new Array(of);
+        uploads[name][part] = bytes;
+        const got = uploads[name].filter(Boolean), total = got.reduce((n, b) => n + b.length, 0);
+        if (total > 4e7) { delete uploads[name]; return text('too large', 400); }
+        if (got.length === of) note('received ' + name + ': ' + size(total));
+        return text('received ' + name + ' ' + (part + 1) + '/' + of + ', ' + size(total));
       }
       if (path === '/v1/load' && post) {
         if (!uploads.consensus) return text('upload a consensus first', 400);
         if (refreshing) return text('a download is already running, try: torctl restart', 409);
-        const supplied = {consensus: uploads.consensus, details: uploads.details};
+        const join = pieces => {
+          if (!pieces) return undefined;
+          if (pieces.filter(Boolean).length !== pieces.length) throw new Error('upload incomplete, send it again');
+          const all = new Uint8Array(pieces.reduce((n, b) => n + b.length, 0));
+          pieces.reduce((at, b) => (all.set(b, at), at + b.length), 0);
+          return new TextDecoder().decode(all);
+        };
+        const supplied = {consensus: join(uploads.consensus), details: join(uploads.details)};
         delete uploads.consensus; delete uploads.details;
         const ok = await within(refresh('uploaded files', supplied), 100e3, 'loading').catch(() => null);
         return text(ok === null ? 'still loading, see: torctl status' : ok ? 'loaded and verified, ' + relays + ' relays, exit group in use: ' + active : dir, ok === false ? 400 : 200);
