@@ -149,6 +149,10 @@ export class TorClientOptions {
   withBridgeFingerprint(fingerprint: string): TorClientOptions;
   withConnectionTimeout(timeout: number): TorClientOptions;
   withCreateCircuitEarly(create_early: boolean): TorClientOptions;
+  /**
+   * "fingerprint,..." replaces the built-in authorities (testing only)
+   */
+  withDirectoryAuthorities(list: string): TorClientOptions;
   withCircuitUpdateAdvance(advance: number): TorClientOptions;
   withCircuitUpdateInterval(interval?: number | null): TorClientOptions;
   /**
@@ -260,13 +264,14 @@ export interface InitOutput {
   readonly torclientoptions_withCircuitUpdateInterval: (a: number, b: number) => number;
   readonly torclientoptions_withConnectionTimeout: (a: number, b: number) => number;
   readonly torclientoptions_withCreateCircuitEarly: (a: number, b: number) => number;
+  readonly torclientoptions_withDirectoryAuthorities: (a: number, b: number, c: number) => number;
   readonly torclientoptions_withExitPorts: (a: number, b: number, c: number) => number;
   readonly torclientoptions_withExitRanges: (a: number, b: number, c: number) => number;
   readonly torclientoptions_withIpPreference: (a: number, b: number, c: number) => number;
-  readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______: (a: number, b: number) => void;
-  readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut_____Output_______: (a: number, b: number) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___web_sys_37d5df9f953e2381___features__gen_CloseEvent__CloseEvent_____: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut__web_sys_37d5df9f953e2381___features__gen_CloseEvent__CloseEvent____Output_______: (a: number, b: number) => void;
+  readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______: (a: number, b: number) => void;
+  readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut_____Output_______: (a: number, b: number) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue_____: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut__wasm_bindgen_80b03e8a24ca9755___JsValue____Output_______: (a: number, b: number) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue__wasm_bindgen_80b03e8a24ca9755___JsValue_____: (a: number, b: number, c: any, d: any) => void;

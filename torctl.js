@@ -24,7 +24,7 @@ esac
 
 
 const lines = [];                                     // survives restarts
-const note = m => { lines.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (lines.length > 1500) lines.shift(); };
+export const note = m => { lines.push(new Date().toISOString().slice(11, 19) + ' ' + m); if (lines.length > 1500) lines.shift(); };
 const stats = {restarts: 0, reason: '-', since: 0};
 let current = null;
 let badRuns = 0;
