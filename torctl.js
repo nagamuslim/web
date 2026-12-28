@@ -20,6 +20,22 @@ big() {
   done
   return 1
 }
+# join every file of a CollecTor folder whose name matches, 20 per connection
+grab() {
+  dl "$1/" "$3.list" || return 1
+  names=$(grep -o "$2" "$3.list" | sort -u); total=0; for f in $names; do total=$((total + 1)); done
+  [ $total -gt 0 ] || return 1
+  : > "$3"; n=0; batch=''
+  for f in $names; do
+    batch="$batch $1/$f"; n=$((n + 1))
+    if [ $((n % 20)) -eq 0 ] || [ $n -eq $total ]; then
+      if command -v curl >/dev/null; then curl -sSf --compressed -m 300 $batch >> "$3" || return 1
+      else for u in $batch; do wget -q -T 60 -O - "$u" >> "$3" || return 1; done; fi
+      printf '\r  %s/%s files ' $n $total; batch=''
+    fi
+  done
+  echo
+}
 # upload in 256 KB pieces: each has its own time limit and retry, and you can see it moving
 send() { if command -v curl >/dev/null; then curl -sSf -m 60 -H 'X-Torctl: 1' -H 'Expect:' --data-binary "@$2" "$U$1" >/dev/null; else wget -q -T 60 -O /dev/null --header 'X-Torctl: 1' --post-file "$2" "$U$1"; fi; }
 put() {
@@ -41,16 +57,20 @@ case "$1" in
     [ -f "$2" ] || { echo 'torctl upload <consensus-file> [details-file]'; exit 1; }
     put consensus "$2" || exit 1; if [ -n "$3" ]; then put details "$3" || exit 1; fi
     echo 'checking signatures and loading...'; post /v1/load 1 ;;
-  fetch)                       # relay index from CollecTor (Tor's public archive); the page checks its signatures
-    d=\${TORCTL_COLLECTOR:-https://collector.torproject.org/recent/relay-descriptors/microdescs/consensus-microdesc}
+  fetch)    # everything from CollecTor (Tor's public archive); the page checks the signatures
+    b=\${TORCTL_COLLECTOR:-https://collector.torproject.org/recent/relay-descriptors}
     t=$(mktemp -d) || exit 1
-    echo 'finding the newest relay index...'
+    echo '1/3 relay index (about 3 MB)'
+    d=$b/microdescs/consensus-microdesc
     dl "$d/" "$t/list" || { echo 'download failed'; rm -rf "$t"; exit 1; }
     f=$(grep -o '[0-9-]*-consensus-microdesc' "$t/list" | sort -u | tail -n 1)
-    [ -n "$f" ] || { echo 'no file found in the listing'; rm -rf "$t"; exit 1; }
-    echo "downloading $f (about 3 MB)"
     big "$d/$f" "$t/consensus" || { echo 'download failed, try again'; rm -rf "$t"; exit 1; }
-    put consensus "$t/consensus" && { echo 'checking signatures and loading...'; post /v1/load 1; }; rm -rf "$t" ;;
+    echo '2/3 signing certificates'
+    grab "$b/certs" '[0-9A-F]\\{40\\}-[0-9-]*' "$t/certs" || { echo 'download failed'; rm -rf "$t"; exit 1; }
+    echo '3/3 recent relay details (about 1 MB)'
+    grab "$b/microdescs/micro" '[0-9-]*-micro-[0-9-]*' "$t/details" || { echo 'download failed'; rm -rf "$t"; exit 1; }
+    put consensus "$t/consensus" && put certs "$t/certs" && put details "$t/details" && { echo 'checking signatures and loading...'; post /v1/load 1; }
+    rm -rf "$t" ;;
   watch) while :; do get /v1/status; echo; sleep 3; done ;;
   edit) f=$(mktemp) && get /v1/torrc > "$f" && \${EDITOR:-vi} "$f" && post /v1/torrc "$(cat "$f")"; rm -f "$f" ;;
   *) echo 'torctl status | watch | restart | newnym | refresh | exitnodes [cc] | log | torrc | edit
@@ -203,7 +223,7 @@ export async function supervise(P, logUi, boot) {
           try { const [stage, bytes] = progress().split('|'); if (stage === 'consensus') seen = +bytes; else if (seen) lastConsensus = seen; } catch {}
         }, 250);
         let seen = 0, n;
-        try { n = await within(supplied ? client.loadDirectory(supplied.consensus, supplied.details, wanted) : client.refreshConsensus(wanted), 600e3, 'directory download'); }
+        try { n = await within(supplied ? client.loadDirectory(supplied.consensus, supplied.details, wanted, supplied.certs) : client.refreshConsensus(wanted), 600e3, 'directory download'); }
         finally { clearInterval(watch); }
         if (mine !== gen) return false;
         await apply(client); dir = 'targeted list loaded ' + new Date().toISOString().slice(11, 19) + ' UTC'; note('directory: ' + n + ' relays'); return true;
@@ -321,7 +341,7 @@ directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
         return text(tor ? 'ok, exit group in use: ' + active : 'saved, applies when Tor is up');
       }
       if (!tor || !supported(tor)) return text('Tor is ' + state + ' (or this webtor build has no control support)', 503);
-      if (post && /^\/v1\/upload\/(consensus|details)$/.test(path)) {
+      if (post && /^\/v1\/upload\/(consensus|details|certs)$/.test(path)) {
         const name = path.split('/').pop(), bytes = new Uint8Array(await request.arrayBuffer());
         const part = +(url.searchParams.get('part') || 0), of = +(url.searchParams.get('of') || 1);
         if (!bytes.length || !(of >= 1 && of <= 200 && part >= 0 && part < of)) return text('empty or bad piece', 400);
@@ -342,8 +362,8 @@ directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
           pieces.reduce((at, b) => (all.set(b, at), at + b.length), 0);
           return new TextDecoder().decode(all);
         };
-        const supplied = {consensus: join(uploads.consensus), details: join(uploads.details)};
-        delete uploads.consensus; delete uploads.details;
+        const supplied = {consensus: join(uploads.consensus), details: join(uploads.details), certs: join(uploads.certs)};
+        delete uploads.consensus; delete uploads.details; delete uploads.certs;
         const ok = await within(refresh('uploaded files', supplied), 100e3, 'loading').catch(() => null);
         return text(ok === null ? 'still loading, see: torctl status' : ok ? 'loaded and verified, ' + relays + ' relays, exit group in use: ' + active : dir, ok === false ? 400 : 200);
       }

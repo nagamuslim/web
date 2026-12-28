@@ -73,7 +73,7 @@ export class TorClient {
   /**
    * Load a relay list the user provides. The consensus signatures are verified.
    */
-  loadDirectory(consensus?: string | null, details?: string | null, wanted?: Uint32Array | null): Promise<any>;
+  loadDirectory(consensus?: string | null, details?: string | null, wanted?: Uint32Array | null, certs?: string | null): Promise<any>;
   updateCircuit(deadline_ms: number): Promise<any>;
   /**
    * Wait for circuit to be ready
@@ -246,7 +246,7 @@ export interface InitOutput {
   readonly torclient_get_circuit_status_string_rust: (a: number) => any;
   readonly torclient_isAborted: (a: number) => number;
   readonly torclient_listExits: (a: number) => any;
-  readonly torclient_loadDirectory: (a: number, b: number, c: number, d: number, e: number, f: number, g: number) => any;
+  readonly torclient_loadDirectory: (a: number, b: number, c: number, d: number, e: number, f: number, g: number, h: number, i: number) => any;
   readonly torclient_new: (a: number) => any;
   readonly torclient_newIdentity: (a: number) => any;
   readonly torclient_post: (a: number, b: number, c: number, d: number, e: number) => any;
@@ -275,10 +275,10 @@ export interface InitOutput {
   readonly torclientoptions_withIpPreference: (a: number, b: number, c: number) => number;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___web_sys_37d5df9f953e2381___features__gen_CloseEvent__CloseEvent_____: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut__web_sys_37d5df9f953e2381___features__gen_CloseEvent__CloseEvent____Output_______: (a: number, b: number) => void;
-  readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______: (a: number, b: number) => void;
-  readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut_____Output_______: (a: number, b: number) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue_____: (a: number, b: number, c: any) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut__wasm_bindgen_80b03e8a24ca9755___JsValue____Output_______: (a: number, b: number) => void;
+  readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______: (a: number, b: number) => void;
+  readonly wasm_bindgen_80b03e8a24ca9755___closure__destroy___dyn_core_6a51abefd5362b2___ops__function__FnMut_____Output_______: (a: number, b: number) => void;
   readonly wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue__wasm_bindgen_80b03e8a24ca9755___JsValue_____: (a: number, b: number, c: any, d: any) => void;
   readonly __wbindgen_malloc: (a: number, b: number) => number;
   readonly __wbindgen_realloc: (a: number, b: number, c: number, d: number) => number;

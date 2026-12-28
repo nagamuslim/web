@@ -272,12 +272,12 @@ function wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___web_sys_
     wasm.wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___web_sys_37d5df9f953e2381___features__gen_CloseEvent__CloseEvent_____(arg0, arg1, arg2);
 }
 
-function wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______(arg0, arg1) {
-    wasm.wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______(arg0, arg1);
-}
-
 function wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue_____(arg0, arg1, arg2) {
     wasm.wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue_____(arg0, arg1, arg2);
+}
+
+function wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______(arg0, arg1) {
+    wasm.wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke______(arg0, arg1);
 }
 
 function wasm_bindgen_80b03e8a24ca9755___convert__closures_____invoke___wasm_bindgen_80b03e8a24ca9755___JsValue__wasm_bindgen_80b03e8a24ca9755___JsValue_____(arg0, arg1, arg2, arg3) {
@@ -699,16 +699,19 @@ export class TorClient {
      * @param {string | null} [consensus]
      * @param {string | null} [details]
      * @param {Uint32Array | null} [wanted]
+     * @param {string | null} [certs]
      * @returns {Promise<any>}
      */
-    loadDirectory(consensus, details, wanted) {
+    loadDirectory(consensus, details, wanted, certs) {
         var ptr0 = isLikeNone(consensus) ? 0 : passStringToWasm0(consensus, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         var len0 = WASM_VECTOR_LEN;
         var ptr1 = isLikeNone(details) ? 0 : passStringToWasm0(details, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
         var len1 = WASM_VECTOR_LEN;
         var ptr2 = isLikeNone(wanted) ? 0 : passArray32ToWasm0(wanted, wasm.__wbindgen_malloc);
         var len2 = WASM_VECTOR_LEN;
-        const ret = wasm.torclient_loadDirectory(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2);
+        var ptr3 = isLikeNone(certs) ? 0 : passStringToWasm0(certs, wasm.__wbindgen_malloc, wasm.__wbindgen_realloc);
+        var len3 = WASM_VECTOR_LEN;
+        const ret = wasm.torclient_loadDirectory(this.__wbg_ptr, ptr0, len0, ptr1, len1, ptr2, len2, ptr3, len3);
         return ret;
     }
     /**
