@@ -36,6 +36,17 @@ grab() {
   done
   echo
 }
+# /mnt/host is a folder the page reads directly, so nothing has to cross the guest network
+shared() { grep -q ' /mnt/host virtiofs ' /proc/mounts && mkdir -p /mnt/host/torctl 2>/dev/null; }
+hand_over() {                  # consensus file [details file] [certs file]
+  if shared && rm -f /mnt/host/torctl/* && cp "$1" /mnt/host/torctl/consensus \\
+     && { [ -z "$2" ] || cp "$2" /mnt/host/torctl/details; } && { [ -z "$3" ] || cp "$3" /mnt/host/torctl/certs; }; then
+    echo 'handed over through /mnt/host; checking signatures and loading...'
+    post '/v1/load?from=host' 1; rm -f /mnt/host/torctl/*; return 0
+  fi
+  put consensus "$1" || return 1; [ -z "$2" ] || put details "$2" || return 1; [ -z "$3" ] || put certs "$3" || return 1
+  echo 'checking signatures and loading...'; post /v1/load 1
+}
 # upload in 256 KB pieces: each has its own time limit and retry, and you can see it moving
 send() { if command -v curl >/dev/null; then curl -sSf -m 60 -H 'X-Torctl: 1' -H 'Expect:' --data-binary "@$2" "$U$1" >/dev/null; else wget -q -T 60 -O /dev/null --header 'X-Torctl: 1' --post-file "$2" "$U$1"; fi; }
 put() {
@@ -55,8 +66,7 @@ case "$1" in
   newnym|refresh|restart) post "/v1/$1" 1 ;;
   upload)
     [ -f "$2" ] || { echo 'torctl upload <consensus-file> [details-file]'; exit 1; }
-    put consensus "$2" || exit 1; if [ -n "$3" ]; then put details "$3" || exit 1; fi
-    echo 'checking signatures and loading...'; post /v1/load 1 ;;
+    hand_over "$2" "$3" '' ;;
   fetch)    # everything from CollecTor (Tor's public archive); the page checks the signatures
     b=\${TORCTL_COLLECTOR:-https://collector.torproject.org/recent/relay-descriptors}
     t=$(mktemp -d) || exit 1
@@ -69,7 +79,7 @@ case "$1" in
     grab "$b/certs" '[0-9A-F]\\{40\\}-[0-9-]*' "$t/certs" || { echo 'download failed'; rm -rf "$t"; exit 1; }
     echo '3/3 recent relay details (about 1 MB)'
     grab "$b/microdescs/micro" '[0-9-]*-micro-[0-9-]*' "$t/details" || { echo 'download failed'; rm -rf "$t"; exit 1; }
-    put consensus "$t/consensus" && put certs "$t/certs" && put details "$t/details" && { echo 'checking signatures and loading...'; post /v1/load 1; }
+    hand_over "$t/consensus" "$t/details" "$t/certs"
     rm -rf "$t" ;;
   watch) while :; do get /v1/status; echo; sleep 3; done ;;
   edit) f=$(mktemp) && get /v1/torrc > "$f" && \${EDITOR:-vi} "$f" && post /v1/torrc "$(cat "$f")"; rm -f "$f" ;;
@@ -353,6 +363,14 @@ directory: ${dir}${refreshing ? '  [' + now + ']' : ''}`;
         return text('received ' + name + ' ' + (part + 1) + '/' + of + ', ' + size(total));
       }
       if (path === '/v1/load' && post) {
+        if (url.searchParams.get('from') === 'host') {
+          const share = globalThis.__share;
+          if (!share) return text('this page has no shared folder', 400);
+          for (const name of ['consensus', 'details', 'certs']) {
+            delete uploads[name];
+            try { uploads[name] = [share.readFile('torctl/' + name)]; note('read ' + name + ' from /mnt/host: ' + size(uploads[name][0].length)); } catch {}
+          }
+        }
         if (!uploads.consensus) return text('upload a consensus first', 400);
         if (refreshing) return text('a download is already running, try: torctl restart', 409);
         const join = pieces => {
